@@ -1,0 +1,46 @@
+name: Import Drama Series to Cloudflare R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: 'اسم المنصة (مثال: dramabox, reelshort, shortmax)'
+        required: true
+        default: 'dramabox'
+        type: string
+      series_id:
+        description: 'معرّف المسلسل (Series ID)'
+        required: true
+        type: string
+
+jobs:
+  import-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: 1. جلب كود السكربت من المستودع
+        uses: actions/checkout@v4
+
+      - name: 2. إعداد بيئة Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 3. تثبيت ffmpeg و yt-dlp والمكتبات المطلوبة
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          pip install requests boto3 yt-dlp
+
+      - name: 4. تحميل الحلقات ورفعها مباشرة إلى Cloudflare R2
+        env:
+          DRAMA_API_KEY: ${{ secrets.DRAMA_API_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          PROVIDER: ${{ github.event.inputs.provider }}
+          SERIES_ID: ${{ github.event.inputs.series_id }}
+        run: python import_series.py
