@@ -256,5 +256,6 @@ def import_series(provider, series_id):
     print(f"Done! Uploaded {len(saved_episodes)} episodes.")
     print(f"Info URL: {info_url}")
     print(f"Catalog URL: {catalog_url}")
-    if name == "main":
+if __name__ == "__main__":
     import_series(os.environ["PROVIDER"].strip(), os.environ["SERIES_ID"].strip())
+
