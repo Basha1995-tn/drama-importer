@@ -12,6 +12,11 @@ API_BASE = "https://dramaapi.live"
 API_KEY = os.environ["DRAMA_API_KEY"].strip()
 HEADERS = {"X-API-Key": API_KEY}
 
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+}
+
 R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"].strip()
 R2_ACCESS_KEY = os.environ["R2_ACCESS_KEY_ID"].strip()
 R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"].strip()
@@ -71,12 +76,13 @@ def fetch_metadata(provider, series_id):
         or info.get("summary")
         or ""
     )
-    cover_url = info.get("cover") or info.get("thumbnail") or info.get("poster") or ""
+    cover_url = info.get("cover") or info.get("thumbnail") or info.get("poster") or info.get("coverUrl") or ""
     genres = info.get("genres") or info.get("tags") or []
     language = info.get("language") or "en"
     total_eps = info.get("totalEpisodes") or 0
 
     print(f"Title: {title}")
+    print(f"Cover URL: {cover_url}")
     print(f"Description: {description[:100]}...")
 
     return {
@@ -92,15 +98,21 @@ def import_series(provider, series_id):
     print(f"Fetching details for {series_id} from {provider}...")
     meta = fetch_metadata(provider, series_id)
 
-    cover_r2_url = ""
+    cover_r2_url = meta["cover_url"]
     if meta["cover_url"]:
         try:
-            img_data = requests.get(meta["cover_url"], timeout=15).content
-            with open("cover.jpg", "wb") as f:
-                f.write(img_data)
-            cover_r2_url = upload_to_r2("cover.jpg", f"dramas/{series_id}/cover.jpg", "image/jpeg")
+            img_res = requests.get(meta["cover_url"], headers=BROWSER_HEADERS, timeout=15)
+            img_res.raise_for_status()
+            ctype = img_res.headers.get("Content-Type", "")
+            if len(img_res.content) > 1000 and "text/html" not in ctype:
+                with open("cover.jpg", "wb") as f:
+                    f.write(img_res.content)
+                cover_r2_url = upload_to_r2("cover.jpg", f"dramas/{series_id}/cover.jpg", "image/jpeg")
+                print(f"Cover uploaded successfully: {cover_r2_url}")
+            else:
+                print("Cover blocked or invalid, keeping original URL.")
         except Exception as e:
-            print(f"Cover upload failed: {e}")
+            print(f"Cover upload failed, keeping original URL: {e}")
 
     ep_res = requests.get(f"{API_BASE}/{provider}/api/v1/episodes/{series_id}?limit=500", headers=HEADERS, timeout=20).json()
     episodes_list = ep_res.get("episodes") or ep_res.get("data") or []
@@ -169,7 +181,7 @@ def import_series(provider, series_id):
             if not sub_url or raw_lang not in ALLOWED_SUB_LANGS or raw_lang in added_langs:
                 continue
             try:
-                vtt_bytes = requests.get(sub_url, timeout=15).content
+                vtt_bytes = requests.get(sub_url, headers=BROWSER_HEADERS, timeout=15).content
                 clean_vtt = normalize_to_vtt(vtt_bytes)
                 local_vtt = f"ep_{ep_num}_{raw_lang}.vtt"
                 with open(local_vtt, "wb") as f:
@@ -256,4 +268,6 @@ def import_series(provider, series_id):
     print(f"Info URL: {info_url}")
     print(f"Catalog URL: {catalog_url}")
 
-import_series(os.environ["PROVIDER"].strip(), os.environ["SERIES_ID"].strip())
+
+if __name__ == "__main__":
+    import_series(os.environ["PROVIDER"].strip(), os.environ["SERIES_ID"].strip())
