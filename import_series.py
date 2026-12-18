@@ -8,19 +8,16 @@ import requests
 import boto3
 from botocore.client import Config
 
-# --- إعدادات DramaAPI ---
 API_BASE = "https://dramaapi.live"
 API_KEY = os.environ["DRAMA_API_KEY"].strip()
 HEADERS = {"X-API-Key": API_KEY}
 
-# --- إعدادات Cloudflare R2 ---
 R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"].strip()
 R2_ACCESS_KEY = os.environ["R2_ACCESS_KEY_ID"].strip()
 R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"].strip()
 R2_BUCKET = os.environ["R2_BUCKET_NAME"].strip()
 R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].strip().rstrip("/")
 
-# اللغات المسموحة للترجمة وأسماؤها النظيفة في المشغل
 ALLOWED_SUB_LANGS = {
     "ar": "العربية",
     "en": "English",
@@ -49,10 +46,8 @@ def upload_to_r2(local_path, r2_key, content_type):
     return f"{R2_PUBLIC_URL}/{r2_key}"
 
 def normalize_to_vtt(raw_bytes):
-    """ضمان أن ملف الترجمة بصيغة WebVTT سليمة وبترميز UTF-8"""
     text = raw_bytes.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
     if not text.startswith("WEBVTT"):
-        # تحويل التوقيت من صيغة SRT (00:00:01,500) إلى VTT (00:00:01.500)
         text = re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", text)
         text = "WEBVTT\n\n" + text
     return text.encode("utf-8")
@@ -84,7 +79,7 @@ def fetch_metadata(provider, series_id):
                     total_eps = total_eps or item.get("totalEpisodes", 0)
                     break
         except Exception as e:
-            print(f"ملاحظة أثناء البحث البديل: {e}")
+            print(f"Search fallback note: {e}")
 
     if not title:
         title = series_id.replace("-", " ").title()
@@ -99,11 +94,10 @@ def fetch_metadata(provider, series_id):
     }
 
 def import_series(provider, series_id):
-    print(f"جاري جلب تفاصيل المسلسل: {series_id} من {provider}...")
+    print(f"Fetching details for {series_id} from {provider}...")
     meta = fetch_metadata(provider, series_id)
-    print(f"العنوان المستخرج: {meta['title']}")
+    print(f"Title: {meta['title']}")
 
-    # 1. تحميل ورفع صورة الغلاف
     cover_r2_url = ""
     if meta["cover_url"]:
         try:
@@ -112,12 +106,11 @@ def import_series(provider, series_id):
                 f.write(img_data)
             cover_r2_url = upload_to_r2("cover.jpg", f"dramas/{series_id}/cover.jpg", "image/jpeg")
         except Exception as e:
-            print(f"تعذر رفع الغلاف: {e}")
+            print(f"Cover upload failed: {e}")
 
-    # 2. جلب قائمة الحلقات
     ep_res = requests.get(f"{API_BASE}/{provider}/api/v1/episodes/{series_id}?limit=500", headers=HEADERS, timeout=20).json()
     episodes_list = ep_res.get("episodes") or ep_res.get("data") or []
-    
+
     episode_numbers = []
     if isinstance(episodes_list, list) and len(episodes_list) > 0:
         for idx, item in enumerate(episodes_list, start=1):
@@ -135,18 +128,18 @@ def import_series(provider, series_id):
     consecutive_locked = 0
 
     for ep_num, ep_title in episode_numbers:
-        print(f"معالجة الحلقة {ep_num}...")
+        print(f"Processing episode {ep_num}...")
         try:
             play = requests.get(f"{API_BASE}/{provider}/api/v1/play/{series_id}/{ep_num}", headers=HEADERS, timeout=20).json()
         except Exception as req_err:
-            print(f"خطأ اتصال في الحلقة {ep_num}: {req_err}")
+            print(f"Connection error on episode {ep_num}: {req_err}")
             continue
 
         if not play.get("status") or not play.get("streamUrl"):
-            print(f"تخطي الحلقة {ep_num} (مقفلة أو غير متاحة: {play.get('code')})")
+            print(f"Skipping episode {ep_num} (locked/unavailable: {play.get('code')})")
             consecutive_locked += 1
             if consecutive_locked >= 5:
-                print("تم الوصول إلى الحلقات المدفوعة (VIP). إيقاف الفحص وحفظ الحلقات المحملة...")
+                print("Reached VIP locked episodes. Stopping scan and saving downloaded episodes...")
                 break
             continue
 
@@ -155,7 +148,6 @@ def import_series(provider, series_id):
         local_mp4 = f"ep_{ep_num}.mp4"
 
         try:
-            # تحميل الفيديو + محاولة سحب أي ترجمات مدمجة إن وجدت
             subprocess.run(
                 [
                     "yt-dlp",
@@ -168,10 +160,9 @@ def import_series(provider, series_id):
             )
             video_r2_url = upload_to_r2(local_mp4, f"dramas/{series_id}/ep_{ep_num}.mp4", "video/mp4")
         except Exception as e:
-            print(f"فشل تحميل فيديو الحلقة {ep_num}: {e}")
+            print(f"Video download failed on episode {ep_num}: {e}")
             continue
 
-        # 3. معالجة ورفع ملفات الترجمة (من API أولاً، ثم من ملفات yt-dlp المدمجة)
         saved_subs = []
         added_langs = set()
 
@@ -192,11 +183,10 @@ def import_series(provider, series_id):
                     "url": sub_r2_url
                 })
                 added_langs.add(raw_lang)
-                print(f"  ↳ تم رفع ترجمة [{ALLOWED_SUB_LANGS[raw_lang]}] للحلقة {ep_num}")
+                print(f"  -> Uploaded [{ALLOWED_SUB_LANGS[raw_lang]}] subtitle for ep {ep_num}")
             except Exception as sub_err:
-                print(f"  ↳ تخطي ترجمة {raw_lang} للحلقة {ep_num}: {sub_err}")
+                print(f"  -> Skipped {raw_lang} subtitle for ep {ep_num}: {sub_err}")
 
-        # فحص أي ترجمات سحبها yt-dlp من البث نفسه إذا لم تكن موجودة في الـ API
         for downloaded_vtt in glob.glob(f"ep_{ep_num}.*.vtt"):
             parts = downloaded_vtt.split(".")
             if len(parts) >= 3:
@@ -211,7 +201,7 @@ def import_series(provider, series_id):
                         "url": sub_r2_url
                     })
                     added_langs.add(raw_lang)
-                    print(f"  ↳ تم رفع ترجمة مدمجة [{ALLOWED_SUB_LANGS[raw_lang]}] للحلقة {ep_num}")
+                    print(f"  -> Uploaded embedded [{ALLOWED_SUB_LANGS[raw_lang]}] subtitle for ep {ep_num}")
             if os.path.exists(downloaded_vtt):
                 os.remove(downloaded_vtt)
 
@@ -223,7 +213,6 @@ def import_series(provider, series_id):
         })
         time.sleep(1)
 
-    # 4. حفظ ورفع ملف البيانات النهائي info.json إلى R2
     manifest = {
         "id": series_id,
         "provider": provider,
@@ -239,7 +228,33 @@ def import_series(provider, series_id):
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
     info_url = upload_to_r2("info.json", f"dramas/{series_id}/info.json", "application/json; charset=utf-8")
-    print(f"✅ تم الانتهاء بنجاح! تم رفع {len(saved_episodes)} حلقة مع الترجمات. رابط الملف:\n{info_url}")
 
-if __name__ == "__main__":
+    catalog_key = "dramas/catalog.json"
+    catalog = []
+    try:
+        existing = s3.get_object(Bucket=R2_BUCKET, Key=catalog_key)
+        catalog = json.loads(existing["Body"].read().decode("utf-8"))
+    except Exception:
+        catalog = []
+
+    catalog = [item for item in catalog if item.get("id") != series_id]
+    catalog.insert(0, {
+        "id": series_id,
+        "provider": provider,
+        "title": meta["title"],
+        "cover": cover_r2_url,
+        "genres": meta["genres"],
+        "totalEpisodes": len(saved_episodes),
+        "infoUrl": info_url
+    })
+
+    with open("catalog.json", "w", encoding="utf-8") as f:
+        json.dump(catalog, f, ensure_ascii=False, indent=2)
+
+    catalog_url = upload_to_r2("catalog.json", catalog_key, "application/json; charset=utf-8")
+
+    print(f"Done! Uploaded {len(saved_episodes)} episodes.")
+    print(f"Info URL: {info_url}")
+    print(f"Catalog URL: {catalog_url}")
+    if name == "main":
     import_series(os.environ["PROVIDER"].strip(), os.environ["SERIES_ID"].strip())
