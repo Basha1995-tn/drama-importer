@@ -52,37 +52,47 @@ def normalize_to_vtt(raw_bytes):
         text = "WEBVTT\n\n" + text
     return text.encode("utf-8")
 
+def find_nested_value(obj, keys):
+    if isinstance(obj, dict):
+        for k in keys:
+            val = obj.get(k)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        for v in obj.values():
+            found = find_nested_value(v, keys)
+            if found:
+                return found
+    elif isinstance(obj, list):
+        for item in obj:
+            found = find_nested_value(item, keys)
+            if found:
+                return found
+    return ""
+
 def fetch_metadata(provider, series_id):
-    detail_res = requests.get(f"{API_BASE}/{provider}/api/v1/detail/{series_id}", headers=HEADERS, timeout=20).json()
+    detail_url = f"{API_BASE}/{provider}/api/v1/detail/{series_id}"
+    detail_res = requests.get(detail_url, headers=HEADERS, timeout=20).json()
+    
+    # طباعة الاستجابة الخام في سجل GitHub لنرى شكل البيانات القادمة من المصدر
+    print("RAW DETAIL RESPONSE:", json.dumps(detail_res, ensure_ascii=False)[:1000])
+
     info = detail_res.get("data") if isinstance(detail_res.get("data"), dict) else detail_res
 
-    title = info.get("title") or info.get("name") or ""
-    description = info.get("description") or info.get("synopsis") or info.get("intro") or ""
-    cover_url = info.get("cover") or info.get("thumbnail") or info.get("poster") or ""
+    title = find_nested_value(info, ["title", "name", "seriesTitle", "dramaTitle"])
+    description = find_nested_value(info, [
+        "description", "desc", "synopsis", "intro", "introduction",
+        "summary", "plot", "story", "storyline", "brief", "content", "about"
+    ])
+    cover_url = find_nested_value(info, ["cover", "thumbnail", "poster", "image", "coverUrl", "img"])
     genres = info.get("genres") or info.get("tags") or []
     language = info.get("language") or "en"
     total_eps = info.get("totalEpisodes") or 0
 
-    if not title or not cover_url:
-        clean_keyword = series_id.split("-")[-1] if "-" in series_id else series_id
-        try:
-            search_res = requests.get(
-                f"{API_BASE}/{provider}/api/v1/search?keyword={clean_keyword}&limit=20",
-                headers=HEADERS,
-                timeout=15
-            ).json()
-            for item in search_res.get("results", []):
-                if item.get("id") == series_id:
-                    title = title or item.get("title", "")
-                    cover_url = cover_url or item.get("thumbnail", "")
-                    genres = genres or item.get("genres", [])
-                    total_eps = total_eps or item.get("totalEpisodes", 0)
-                    break
-        except Exception as e:
-            print(f"Search fallback note: {e}")
-
     if not title:
         title = series_id.replace("-", " ").title()
+
+    print(f"EXTRACTED TITLE: {title}")
+    print(f"EXTRACTED DESCRIPTION: {description}")
 
     return {
         "title": title,
@@ -92,6 +102,7 @@ def fetch_metadata(provider, series_id):
         "language": language,
         "total_eps": total_eps
     }
+
 
 def import_series(provider, series_id):
     print(f"Fetching details for {series_id} from {provider}...")
