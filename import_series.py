@@ -52,47 +52,32 @@ def normalize_to_vtt(raw_bytes):
         text = "WEBVTT\n\n" + text
     return text.encode("utf-8")
 
-def find_nested_value(obj, keys):
-    if isinstance(obj, dict):
-        for k in keys:
-            val = obj.get(k)
-            if isinstance(val, str) and val.strip():
-                return val.strip()
-        for v in obj.values():
-            found = find_nested_value(v, keys)
-            if found:
-                return found
-    elif isinstance(obj, list):
-        for item in obj:
-            found = find_nested_value(item, keys)
-            if found:
-                return found
-    return ""
-
 def fetch_metadata(provider, series_id):
     detail_url = f"{API_BASE}/{provider}/api/v1/detail/{series_id}"
     detail_res = requests.get(detail_url, headers=HEADERS, timeout=20).json()
-    
-    # طباعة الاستجابة الخام في سجل GitHub لنرى شكل البيانات القادمة من المصدر
-    print("RAW DETAIL RESPONSE:", json.dumps(detail_res, ensure_ascii=False)[:1000])
 
-    info = detail_res.get("data") if isinstance(detail_res.get("data"), dict) else detail_res
+    info = (
+        detail_res.get("drama")
+        or detail_res.get("data")
+        or detail_res.get("series")
+        or detail_res
+    )
 
-    title = find_nested_value(info, ["title", "name", "seriesTitle", "dramaTitle"])
-    description = find_nested_value(info, [
-        "description", "desc", "synopsis", "intro", "introduction",
-        "summary", "plot", "story", "storyline", "brief", "content", "about"
-    ])
-    cover_url = find_nested_value(info, ["cover", "thumbnail", "poster", "image", "coverUrl", "img"])
+    title = info.get("title") or info.get("name") or series_id.replace("-", " ").title()
+    description = (
+        info.get("description")
+        or info.get("synopsis")
+        or info.get("intro")
+        or info.get("summary")
+        or ""
+    )
+    cover_url = info.get("cover") or info.get("thumbnail") or info.get("poster") or ""
     genres = info.get("genres") or info.get("tags") or []
     language = info.get("language") or "en"
     total_eps = info.get("totalEpisodes") or 0
 
-    if not title:
-        title = series_id.replace("-", " ").title()
-
-    print(f"EXTRACTED TITLE: {title}")
-    print(f"EXTRACTED DESCRIPTION: {description}")
+    print(f"Title: {title}")
+    print(f"Description: {description[:100]}...")
 
     return {
         "title": title,
@@ -103,11 +88,9 @@ def fetch_metadata(provider, series_id):
         "total_eps": total_eps
     }
 
-
 def import_series(provider, series_id):
     print(f"Fetching details for {series_id} from {provider}...")
     meta = fetch_metadata(provider, series_id)
-    print(f"Title: {meta['title']}")
 
     cover_r2_url = ""
     if meta["cover_url"]:
@@ -141,13 +124,16 @@ def import_series(provider, series_id):
     for ep_num, ep_title in episode_numbers:
         print(f"Processing episode {ep_num}...")
         try:
-            play = requests.get(f"{API_BASE}/{provider}/api/v1/play/{series_id}/{ep_num}", headers=HEADERS, timeout=20).json()
+            play_res = requests.get(f"{API_BASE}/{provider}/api/v1/play/{series_id}/{ep_num}", headers=HEADERS, timeout=20).json()
         except Exception as req_err:
             print(f"Connection error on episode {ep_num}: {req_err}")
             continue
 
-        if not play.get("status") or not play.get("streamUrl"):
-            print(f"Skipping episode {ep_num} (locked/unavailable: {play.get('code')})")
+        play_data = play_res.get("data") if isinstance(play_res.get("data"), dict) else play_res
+        stream_url = play_data.get("streamUrl") or play_res.get("streamUrl")
+
+        if not play_res.get("status") or not stream_url:
+            print(f"Skipping episode {ep_num} (locked/unavailable: {play_res.get('code')})")
             consecutive_locked += 1
             if consecutive_locked >= 5:
                 print("Reached VIP locked episodes. Stopping scan and saving downloaded episodes...")
@@ -155,7 +141,6 @@ def import_series(provider, series_id):
             continue
 
         consecutive_locked = 0
-        stream_url = play["streamUrl"]
         local_mp4 = f"ep_{ep_num}.mp4"
 
         try:
@@ -176,13 +161,15 @@ def import_series(provider, series_id):
 
         saved_subs = []
         added_langs = set()
+        raw_subtitles = play_data.get("subtitles") or play_res.get("subtitles") or []
 
-        for sub in play.get("subtitles", []):
-            raw_lang = (sub.get("language") or "").lower().split("-")[0]
-            if raw_lang not in ALLOWED_SUB_LANGS or raw_lang in added_langs:
+        for sub in raw_subtitles:
+            raw_lang = (sub.get("language") or sub.get("lang") or "").lower().split("-")[0]
+            sub_url = sub.get("url")
+            if not sub_url or raw_lang not in ALLOWED_SUB_LANGS or raw_lang in added_langs:
                 continue
             try:
-                vtt_bytes = requests.get(sub["url"], timeout=15).content
+                vtt_bytes = requests.get(sub_url, timeout=15).content
                 clean_vtt = normalize_to_vtt(vtt_bytes)
                 local_vtt = f"ep_{ep_num}_{raw_lang}.vtt"
                 with open(local_vtt, "wb") as f:
@@ -268,6 +255,5 @@ def import_series(provider, series_id):
     print(f"Done! Uploaded {len(saved_episodes)} episodes.")
     print(f"Info URL: {info_url}")
     print(f"Catalog URL: {catalog_url}")
-if __name__ == "__main__":
-        import_series(os.environ["PROVIDER"].strip(), os.environ["SERIES_ID"].strip())
 
+import_series(os.environ["PROVIDER"].strip(), os.environ["SERIES_ID"].strip())
