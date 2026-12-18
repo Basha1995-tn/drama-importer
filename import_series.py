@@ -16,7 +16,7 @@ R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"]
 R2_ACCESS_KEY = os.environ["R2_ACCESS_KEY_ID"]
 R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"]
 R2_BUCKET = os.environ["R2_BUCKET_NAME"]
-R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].rstrip("/")  # مثال: https://yoursite.com
+R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].rstrip("/")
 
 s3 = boto3.client(
     "s3",
@@ -34,7 +34,8 @@ def upload_to_r2(local_path, r2_key, content_type):
         r2_key,
         ExtraArgs={"ContentType": content_type}
     )
-    os.remove(local_path)  # حذف الملف المؤقت فوراً
+    if os.path.exists(local_path):
+        os.remove(local_path)
     return f"{R2_PUBLIC_URL}/{r2_key}"
 
 def import_series(provider, series_id):
@@ -45,54 +46,77 @@ def import_series(provider, series_id):
 
     # 1. تحميل ورفع صورة الغلاف
     cover_r2_url = ""
-    if detail.get("cover"):
-        img_data = requests.get(detail["cover"]).content
+    cover_url = detail.get("cover") or detail.get("thumbnail")
+    if cover_url:
+        img_data = requests.get(cover_url).content
         with open("cover.jpg", "wb") as f:
             f.write(img_data)
         cover_r2_url = upload_to_r2("cover.jpg", f"dramas/{series_id}/cover.jpg", "image/jpeg")
 
-    # 2. جلب قائمة الحلقات
+    # 2. جلب قائمة الحلقات بمرونة
     ep_res = requests.get(f"{API_BASE}/{provider}/api/v1/episodes/{series_id}?limit=500", headers=HEADERS).json()
-    episodes_list = ep_res.get("episodes", [])
+    episodes_list = ep_res.get("episodes") or ep_res.get("data") or []
+    
+    # استخراج أرقام الحلقات مهما كان شكل البيانات
+    episode_numbers = []
+    if isinstance(episodes_list, list) and len(episodes_list) > 0:
+        for idx, item in enumerate(episodes_list, start=1):
+            if isinstance(item, dict):
+                num = item.get("episode") or item.get("ep") or item.get("number") or item.get("index") or idx
+                title = item.get("title") or f"Episode {num}"
+                episode_numbers.append((int(num), title))
+            elif isinstance(item, (int, str)) and str(item).isdigit():
+                episode_numbers.append((int(item), f"Episode {item}"))
+    else:
+        # بديل تلقائي: الاعتماد على إجمالي الحلقات من صفحة التفاصيل
+        total = int(detail.get("totalEpisodes") or ep_res.get("totalEpisodes") or 0)
+        episode_numbers = [(i, f"Episode {i}") for i in range(1, total + 1)]
+
+    print(f"تم العثور على {len(episode_numbers)} حلقة. جاري بدء المعالجة...")
     saved_episodes = []
 
-    for item in episodes_list:
-        ep_num = item["episode"]
+    for ep_num, ep_title in episode_numbers:
         print(f"معالجة الحلقة {ep_num}...")
         play = requests.get(f"{API_BASE}/{provider}/api/v1/play/{series_id}/{ep_num}", headers=HEADERS).json()
 
-        if not play.get("status"):
+        if not play.get("status") or not play.get("streamUrl"):
             print(f"تخطي الحلقة {ep_num} (مقفلة أو غير متاحة: {play.get('code')})")
             continue
 
         stream_url = play["streamUrl"]
         local_mp4 = f"ep_{ep_num}.mp4"
 
-        # تحميل ودمج HLS أو MP4 إلى ملف MP4 نظيف عبر yt-dlp
-        subprocess.run(
-            ["yt-dlp", "-o", local_mp4, "--merge-output-format", "mp4", stream_url],
-            check=True
-        )
-        video_r2_url = upload_to_r2(local_mp4, f"dramas/{series_id}/ep_{ep_num}.mp4", "video/mp4")
+        try:
+            subprocess.run(
+                ["yt-dlp", "-o", local_mp4, "--merge-output-format", "mp4", stream_url],
+                check=True
+            )
+            video_r2_url = upload_to_r2(local_mp4, f"dramas/{series_id}/ep_{ep_num}.mp4", "video/mp4")
+        except Exception as e:
+            print(f"فشل تحميل فيديو الحلقة {ep_num}: {e}")
+            continue
 
         # تحميل ورفع ملفات الترجمة (.vtt)
         saved_subs = []
         for sub in play.get("subtitles", []):
-            lang = sub["language"]
-            vtt_content = requests.get(sub["url"]).content
-            local_vtt = f"ep_{ep_num}_{lang}.vtt"
-            with open(local_vtt, "wb") as f:
-                f.write(vtt_content)
-            sub_r2_url = upload_to_r2(local_vtt, f"dramas/{series_id}/{local_vtt}", "text/vtt")
-            saved_subs.append({"language": lang, "label": sub["label"], "url": sub_r2_url})
+            try:
+                lang = sub["language"]
+                vtt_content = requests.get(sub["url"]).content
+                local_vtt = f"ep_{ep_num}_{lang}.vtt"
+                with open(local_vtt, "wb") as f:
+                    f.write(vtt_content)
+                sub_r2_url = upload_to_r2(local_vtt, f"dramas/{series_id}/{local_vtt}", "text/vtt")
+                saved_subs.append({"language": lang, "label": sub.get("label", lang), "url": sub_r2_url})
+            except Exception as sub_err:
+                print(f"تخطي ترجمة {sub.get('language')} للحلقة {ep_num}: {sub_err}")
 
         saved_episodes.append({
             "episode": ep_num,
-            "title": item.get("title", f"Episode {ep_num}"),
+            "title": ep_title,
             "videoUrl": video_r2_url,
             "subtitles": saved_subs
         })
-        time.sleep(1.5)  # مهلة بسيطة لتجنب ضغط الطلبات
+        time.sleep(1.5)
 
     # 3. حفظ ورفع ملف البيانات النهائي info.json إلى R2
     manifest = {
@@ -109,7 +133,7 @@ def import_series(provider, series_id):
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
     info_url = upload_to_r2("info.json", f"dramas/{series_id}/info.json", "application/json")
-    print(f"تم الانتهاء بنجاح! رابط ملف المسلسل في R2:\n{info_url}")
+    print(f"تم الانتهاء بنجاح! تم رفع {len(saved_episodes)} حلقة. رابط الملف:\n{info_url}")
 
 if __name__ == "__main__":
     import_series(os.environ["PROVIDER"], os.environ["SERIES_ID"])
