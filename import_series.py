@@ -242,6 +242,7 @@ def import_series(provider, series_id):
         "id": series_id,
         "provider": provider,
         "title": meta["title"],
+        "description": meta["description"],
         "cover": cover_r2_url,
         "genres": meta["genres"],
         "totalEpisodes": len(saved_episodes),
