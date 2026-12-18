@@ -8,15 +8,15 @@ from botocore.client import Config
 
 # --- إعدادات DramaAPI ---
 API_BASE = "https://dramaapi.live"
-API_KEY = os.environ["DRAMA_API_KEY"]
+API_KEY = os.environ["DRAMA_API_KEY"].strip()
 HEADERS = {"X-API-Key": API_KEY}
 
 # --- إعدادات Cloudflare R2 ---
-R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"]
-R2_ACCESS_KEY = os.environ["R2_ACCESS_KEY_ID"]
-R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"]
-R2_BUCKET = os.environ["R2_BUCKET_NAME"]
-R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].rstrip("/")
+R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"].strip()
+R2_ACCESS_KEY = os.environ["R2_ACCESS_KEY_ID"].strip()
+R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"].strip()
+R2_BUCKET = os.environ["R2_BUCKET_NAME"].strip()
+R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].strip().rstrip("/")
 
 s3 = boto3.client(
     "s3",
