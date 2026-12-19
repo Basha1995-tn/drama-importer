@@ -31,6 +31,12 @@ s3 = boto3.client(
     region_name="auto",
 )
 
+def make_folder_name(title, fallback_id):
+    """تحويل عنوان المسلسل إلى اسم مجلد نظيف وآمن للروابط في R2"""
+    clean = re.sub(r"[^\w\s-]", "", title.lower()).strip()
+    clean = re.sub(r"[-\s]+", "-", clean)
+    return clean if clean else fallback_id
+
 def upload_to_r2(local_path, r2_key, content_type):
     s3.upload_file(local_path, R2_BUCKET, r2_key, ExtraArgs={"ContentType": content_type})
     if os.path.exists(local_path):
@@ -56,7 +62,7 @@ def fetch_metadata(provider, series_id):
         "total_eps": info.get("totalEpisodes") or 0,
     }
 
-def download_and_upload_cover(cover_url, series_id):
+def download_and_upload_cover(cover_url, folder_name):
     if not cover_url:
         return ""
     candidates = [cover_url]
@@ -72,7 +78,7 @@ def download_and_upload_cover(cover_url, series_id):
                 local_file = f"cover.{ext}"
                 with open(local_file, "wb") as f:
                     f.write(res.content)
-                uploaded = upload_to_r2(local_file, f"dramas/{series_id}/{local_file}", mime)
+                uploaded = upload_to_r2(local_file, f"dramas/{folder_name}/{local_file}", mime)
                 print(f"Cover uploaded: {uploaded}")
                 return uploaded
         except Exception as e:
@@ -82,7 +88,10 @@ def download_and_upload_cover(cover_url, series_id):
 def import_series(provider, series_id):
     print(f"Importing {series_id} from {provider}...")
     meta = fetch_metadata(provider, series_id)
-    cover_r2_url = download_and_upload_cover(meta["cover_url"], series_id)
+    folder_name = make_folder_name(meta["title"], series_id)
+    print(f"Title: {meta['title']} -> Folder: dramas/{folder_name}/")
+
+    cover_r2_url = download_and_upload_cover(meta["cover_url"], folder_name)
 
     ep_res = requests.get(f"{API_BASE}/{provider}/api/v1/episodes/{series_id}?limit=500", headers=HEADERS, timeout=20).json()
     episodes_list = ep_res.get("episodes") or ep_res.get("data") or []
@@ -126,7 +135,7 @@ def import_series(provider, series_id):
                 ["yt-dlp", "-o", local_mp4, "--merge-output-format", "mp4", "--write-subs", "--sub-langs", "ar,en,es,fr", "--convert-subs", "vtt", stream_url],
                 check=True
             )
-            video_r2_url = upload_to_r2(local_mp4, f"dramas/{series_id}/ep_{ep_num}.mp4", "video/mp4")
+            video_r2_url = upload_to_r2(local_mp4, f"dramas/{folder_name}/ep_{ep_num}.mp4", "video/mp4")
         except Exception as e:
             print(f"Failed ep {ep_num}: {e}")
             continue
@@ -143,7 +152,7 @@ def import_series(provider, series_id):
                 local_vtt = f"ep_{ep_num}_{raw_lang}.vtt"
                 with open(local_vtt, "wb") as f:
                     f.write(normalize_to_vtt(vtt_bytes))
-                sub_r2_url = upload_to_r2(local_vtt, f"dramas/{series_id}/{local_vtt}", "text/vtt; charset=utf-8")
+                sub_r2_url = upload_to_r2(local_vtt, f"dramas/{folder_name}/{local_vtt}", "text/vtt; charset=utf-8")
                 saved_subs.append({"language": raw_lang, "label": ALLOWED_SUB_LANGS[raw_lang], "url": sub_r2_url})
                 added_langs.add(raw_lang)
             except Exception as sub_err:
@@ -156,7 +165,7 @@ def import_series(provider, series_id):
                 if raw_lang in ALLOWED_SUB_LANGS and raw_lang not in added_langs:
                     clean_name = f"ep_{ep_num}_{raw_lang}.vtt"
                     os.rename(downloaded_vtt, clean_name)
-                    sub_r2_url = upload_to_r2(clean_name, f"dramas/{series_id}/{clean_name}", "text/vtt; charset=utf-8")
+                    sub_r2_url = upload_to_r2(clean_name, f"dramas/{folder_name}/{clean_name}", "text/vtt; charset=utf-8")
                     saved_subs.append({"language": raw_lang, "label": ALLOWED_SUB_LANGS[raw_lang], "url": sub_r2_url})
                     added_langs.add(raw_lang)
             if os.path.exists(downloaded_vtt):
@@ -167,6 +176,7 @@ def import_series(provider, series_id):
 
     manifest = {
         "id": series_id,
+        "folder": folder_name,
         "provider": provider,
         "title": meta["title"],
         "description": meta["description"],
@@ -178,7 +188,7 @@ def import_series(provider, series_id):
     }
     with open("info.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
-    info_url = upload_to_r2("info.json", f"dramas/{series_id}/info.json", "application/json; charset=utf-8")
+    info_url = upload_to_r2("info.json", f"dramas/{folder_name}/info.json", "application/json; charset=utf-8")
 
     catalog_key = "dramas/catalog.json"
     try:
@@ -190,6 +200,7 @@ def import_series(provider, series_id):
     catalog = [item for item in catalog if item.get("id") != series_id]
     catalog.insert(0, {
         "id": series_id,
+        "folder": folder_name,
         "provider": provider,
         "title": meta["title"],
         "description": meta["description"],
@@ -201,6 +212,7 @@ def import_series(provider, series_id):
     with open("catalog.json", "w", encoding="utf-8") as f:
         json.dump(catalog, f, ensure_ascii=False, indent=2)
     catalog_url = upload_to_r2("catalog.json", catalog_key, "application/json; charset=utf-8")
-    print(f"Success! {len(saved_episodes)} episodes | Info: {info_url} | Catalog: {catalog_url}")
+    print(f"Success! {len(saved_episodes)} episodes uploaded to dramas/{folder_name}/")
+    print(f"Info: {info_url} | Catalog: {catalog_url}")
 
 import_series(os.environ["PROVIDER"].strip(), os.environ["SERIES_ID"].strip())
