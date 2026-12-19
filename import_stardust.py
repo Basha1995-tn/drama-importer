@@ -54,7 +54,14 @@ def import_stardust(vid, lang="en"):
         params={"vid": vid},
         headers=HEADERS,
         timeout=25
-    ).json()
+    )
+    print(f"API status: {res.status_code}")
+    if res.status_code != 200:
+        print(f"API error: {res.text[:500]}")
+        raise SystemExit(1)
+    res = res.json()
+    if isinstance(res.get("data"), dict):
+        res = res["data"]
 
     title = res.get("name") or f"Stardust {vid}"
     folder_name = make_folder_name(title, vid)
@@ -62,6 +69,9 @@ def import_stardust(vid, lang="en"):
 
     cover_url = res.get("cover") or ""
     episodes_raw = res.get("episodes") or []
+    if not episodes_raw:
+        print(f"No episodes found for vid={vid}. API response: {str(res)[:500]}")
+        raise SystemExit(1)
     first_intro = (
         res.get("intro")
         or res.get("description")
@@ -86,8 +96,11 @@ def import_stardust(vid, lang="en"):
 
     saved_episodes = []
 
-    for ep in episodes_raw:
-        ep_num = int(ep.get("episode", 0))
+    for idx, ep in enumerate(episodes_raw, start=1):
+        try:
+            ep_num = int(ep.get("episode") or idx)
+        except (TypeError, ValueError):
+            ep_num = idx
         ep_title = ep.get("name") or f"Episode {ep_num}"
         m3u8_url = ep.get("m3u8")
         sub_url = ep.get("subtitle")
@@ -99,7 +112,8 @@ def import_stardust(vid, lang="en"):
         local_mp4 = f"ep_{ep_num}.mp4"
         try:
             subprocess.run(
-                ["yt-dlp", "-o", local_mp4, "--merge-output-format", "mp4", m3u8_url],
+                ["yt-dlp", "-o", local_mp4, "--merge-output-format", "mp4",
+                 "--user-agent", BROWSER_HEADERS["User-Agent"], m3u8_url],
                 check=True
             )
             video_r2_url = upload_to_r2(local_mp4, f"dramas/{folder_name}/ep_{ep_num}.mp4", "video/mp4")
@@ -171,4 +185,11 @@ def import_stardust(vid, lang="en"):
     print(f"Info URL: {info_url}")
     print(f"Catalog URL: {catalog_url}")
 
-import_stardust(os.environ["VID"].strip(), os.environ.get("SUB_LANG", "en").strip())
+
+
+if __name__ == "__main__":
+    vid = os.environ.get("VID", "").strip()
+    if not vid:
+        print("Error: VID is not set")
+        raise SystemExit(1)
+    import_stardust(vid, (os.environ.get("SUB_LANG") or "en").strip())
