@@ -45,6 +45,8 @@ def upload_to_r2(local_path, r2_key, content_type):
 
 def normalize_to_vtt(raw_bytes):
     text = raw_bytes.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
+    # إزالة جميع وسوم التنسيق والألوان مثل <c.f81c> و </c.f81c> و <i> و <font>
+    text = re.sub(r"<[^>]+>", "", text)
     if not text.startswith("WEBVTT"):
         text = re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", text)
         text = "WEBVTT\n\n" + text
