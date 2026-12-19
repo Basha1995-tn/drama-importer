@@ -68,7 +68,12 @@ def import_stardust(vid, lang="en"):
 
     cover_url = res.get("cover") or ""
     episodes_raw = res.get("episodes") or []
-    first_intro = episodes_raw[0].get("intro", "") if episodes_raw else ""
+        first_intro = (
+        res.get("intro")
+        or res.get("description")
+        or next((ep.get("intro") or ep.get("description") for ep in episodes_raw if (ep.get("intro") or ep.get("description"))), "")
+        or f"Watch {title} — a short drama series with {len(episodes_raw)} episodes."
+    )
 
     # 1. رفع صورة الغلاف إلى R2 داخل مجلد باسم المسلسل
     cover_r2_url = cover_url
