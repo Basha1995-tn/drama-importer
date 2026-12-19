@@ -31,6 +31,12 @@ s3 = boto3.client(
     region_name="auto",
 )
 
+def make_folder_name(title, fallback_id):
+    """تحويل اسم المسلسل إلى اسم مجلد نظيف وآمن للروابط في R2"""
+    clean = re.sub(r"[^\w\s-]", "", title.lower()).strip()
+    clean = re.sub(r"[-\s]+", "-", clean)
+    return clean if clean else f"stardust-{fallback_id}"
+
 def upload_to_r2(local_path, r2_key, content_type):
     s3.upload_file(local_path, R2_BUCKET, r2_key, ExtraArgs={"ContentType": content_type})
     if os.path.exists(local_path):
@@ -44,9 +50,8 @@ def srt_to_vtt(raw_bytes):
         text = "WEBVTT\n\n" + text
     return text.encode("utf-8")
 
-def import_stardust(vid, lang="id"):
-    series_id = f"stardust-{vid}"
-    print(f"Fetching all episodes for StardustTV vid={vid} (1 API request)...")
+def import_stardust(vid, lang="en"):
+    print(f"Fetching all episodes for StardustTV vid={vid}...")
     res = requests.get(
         f"{APISHORT_BASE}/v1/stardusttv/video/episodes",
         params={"vid": vid},
@@ -55,11 +60,17 @@ def import_stardust(vid, lang="id"):
     ).json()
 
     title = res.get("name") or f"Stardust {vid}"
+    folder_name = make_folder_name(title, vid)
+    series_id = f"stardust-{vid}"
+
+    print(f"Series Title: {title}")
+    print(f"R2 Folder Name: dramas/{folder_name}/")
+
     cover_url = res.get("cover") or ""
     episodes_raw = res.get("episodes") or []
     first_intro = episodes_raw[0].get("intro", "") if episodes_raw else ""
 
-    # 1. رفع صورة الغلاف إلى R2
+    # 1. رفع صورة الغلاف إلى R2 داخل مجلد باسم المسلسل
     cover_r2_url = cover_url
     if cover_url:
         try:
@@ -67,7 +78,7 @@ def import_stardust(vid, lang="id"):
             if img_res.status_code == 200 and len(img_res.content) > 1000:
                 with open("cover.jpg", "wb") as f:
                     f.write(img_res.content)
-                cover_r2_url = upload_to_r2("cover.jpg", f"dramas/{series_id}/cover.jpg", "image/jpeg")
+                cover_r2_url = upload_to_r2("cover.jpg", f"dramas/{folder_name}/cover.jpg", "image/jpeg")
         except Exception as e:
             print(f"Cover upload failed: {e}")
 
@@ -89,7 +100,7 @@ def import_stardust(vid, lang="id"):
                 ["yt-dlp", "-o", local_mp4, "--merge-output-format", "mp4", m3u8_url],
                 check=True
             )
-            video_r2_url = upload_to_r2(local_mp4, f"dramas/{series_id}/ep_{ep_num}.mp4", "video/mp4")
+            video_r2_url = upload_to_r2(local_mp4, f"dramas/{folder_name}/ep_{ep_num}.mp4", "video/mp4")
         except Exception as e:
             print(f"Failed video ep {ep_num}: {e}")
             continue
@@ -102,7 +113,7 @@ def import_stardust(vid, lang="id"):
                 local_vtt = f"ep_{ep_num}_{lang}.vtt"
                 with open(local_vtt, "wb") as f:
                     f.write(srt_to_vtt(sub_bytes))
-                sub_r2_url = upload_to_r2(local_vtt, f"dramas/{series_id}/{local_vtt}", "text/vtt; charset=utf-8")
+                sub_r2_url = upload_to_r2(local_vtt, f"dramas/{folder_name}/{local_vtt}", "text/vtt; charset=utf-8")
                 saved_subs.append({"language": lang, "label": lang.upper(), "url": sub_r2_url})
             except Exception as sub_err:
                 print(f"Subtitle error ep {ep_num}: {sub_err}")
@@ -119,6 +130,7 @@ def import_stardust(vid, lang="id"):
     # 3. حفظ ورفع info.json وتحديث catalog.json الموحد
     manifest = {
         "id": series_id,
+        "folder": folder_name,
         "provider": "stardusttv",
         "title": title,
         "description": first_intro,
@@ -130,7 +142,7 @@ def import_stardust(vid, lang="id"):
     }
     with open("info.json", "w", encoding="utf-8") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
-    info_url = upload_to_r2("info.json", f"dramas/{series_id}/info.json", "application/json; charset=utf-8")
+    info_url = upload_to_r2("info.json", f"dramas/{folder_name}/info.json", "application/json; charset=utf-8")
 
     catalog_key = "dramas/catalog.json"
     try:
@@ -142,6 +154,7 @@ def import_stardust(vid, lang="id"):
     catalog = [item for item in catalog if item.get("id") != series_id]
     catalog.insert(0, {
         "id": series_id,
+        "folder": folder_name,
         "provider": "stardusttv",
         "title": title,
         "description": first_intro,
@@ -154,6 +167,8 @@ def import_stardust(vid, lang="id"):
         json.dump(catalog, f, ensure_ascii=False, indent=2)
     catalog_url = upload_to_r2("catalog.json", catalog_key, "application/json; charset=utf-8")
 
-    print(f"Done! {len(saved_episodes)} episodes uploaded | Info: {info_url} | Catalog: {catalog_url}")
+    print(f"Done! {len(saved_episodes)} episodes uploaded to dramas/{folder_name}/")
+    print(f"Info URL: {info_url}")
+    print(f"Catalog URL: {catalog_url}")
 
-import_stardust(os.environ["VID"].strip(), os.environ.get("SUB_LANG", "id").strip())
+import_stardust(os.environ["VID"].strip(), os.environ.get("SUB_LANG", "en").strip())
