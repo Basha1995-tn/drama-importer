@@ -7,7 +7,6 @@ import requests
 import boto3
 from botocore.client import Config
 
-# --- إعدادات APIShort ---
 APISHORT_BASE = "https://apishort.com"
 APISHORT_KEY = os.environ["APISHORT_API_KEY"].strip()
 HEADERS = {"X-API-Key": APISHORT_KEY}
@@ -15,7 +14,6 @@ BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
 }
 
-# --- إعدادات Cloudflare R2 ---
 R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"].strip()
 R2_ACCESS_KEY = os.environ["R2_ACCESS_KEY_ID"].strip()
 R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"].strip()
@@ -32,7 +30,6 @@ s3 = boto3.client(
 )
 
 def make_folder_name(title, fallback_id):
-    """تحويل اسم المسلسل إلى اسم مجلد نظيف وآمن للروابط في R2"""
     clean = re.sub(r"[^\w\s-]", "", title.lower()).strip()
     clean = re.sub(r"[-\s]+", "-", clean)
     return clean if clean else f"stardust-{fallback_id}"
@@ -63,19 +60,19 @@ def import_stardust(vid, lang="en"):
     folder_name = make_folder_name(title, vid)
     series_id = f"stardust-{vid}"
 
-    print(f"Series Title: {title}")
-    print(f"R2 Folder Name: dramas/{folder_name}/")
-
     cover_url = res.get("cover") or ""
     episodes_raw = res.get("episodes") or []
-        first_intro = (
+    first_intro = (
         res.get("intro")
         or res.get("description")
         or next((ep.get("intro") or ep.get("description") for ep in episodes_raw if (ep.get("intro") or ep.get("description"))), "")
         or f"Watch {title} — a short drama series with {len(episodes_raw)} episodes."
     )
 
-    # 1. رفع صورة الغلاف إلى R2 داخل مجلد باسم المسلسل
+    print(f"Series Title: {title}")
+    print(f"R2 Folder Name: dramas/{folder_name}/")
+    print(f"Description: {first_intro[:100]}...")
+
     cover_r2_url = cover_url
     if cover_url:
         try:
@@ -110,7 +107,6 @@ def import_stardust(vid, lang="en"):
             print(f"Failed video ep {ep_num}: {e}")
             continue
 
-        # 2. تحميل وتحويل الترجمة (.srt -> .vtt) ورفعها إلى R2
         saved_subs = []
         if sub_url:
             try:
@@ -132,7 +128,6 @@ def import_stardust(vid, lang="en"):
         })
         time.sleep(0.5)
 
-    # 3. حفظ ورفع info.json وتحديث catalog.json الموحد
     manifest = {
         "id": series_id,
         "folder": folder_name,
