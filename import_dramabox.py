@@ -55,7 +55,7 @@ def fetch_json(url, params=None):
     raise Exception(f"Invalid response ({url}): {last[:250]}")
 
 def extract_stream(ep):
-    for k in ["videoUrl", "streamUrl", "m3u8Url", "mp4", "url", "playUrl"]:
+    for k in ["videoUrl720", "videoUrl1080", "videoUrl", "videoUrl540", "streamUrl", "m3u8Url", "mp4"]:
         if isinstance(ep.get(k), str) and ep[k].startswith("http"):
             return ep[k]
     for cdn in (ep.get("cdnList") or []):
@@ -78,8 +78,7 @@ def run(book_id, lang="ar"):
     cover = book.get("coverWap") or book.get("cover") or book.get("thumbnail") or ""
     genres = book.get("tags") or book.get("tagNames") or book.get("genres") or []
 
-    # المسار الصحيح بحرف E كبير: allEpisode
-    eps_res = fetch_json(f"{BASE}/v1/dramabox/api/dramabox/allEpisode", {"bookId": book_id, "lang": lang})
+    eps_res = fetch_json(f"{BASE}/v1/dramabox/api/dramabox/allepisode", {"bookId": book_id})
     e_root = eps_res.get("data") if isinstance(eps_res.get("data"), dict) else eps_res
     eps = e_root.get("chapterList") or e_root.get("episodes") or e_root.get("list") or (eps_res.get("data") if isinstance(eps_res.get("data"), list) else [])
     if not eps: raise Exception(f"No episodes found: {json.dumps(eps_res, ensure_ascii=False)[:350]}")
