@@ -27,7 +27,7 @@ s3 = boto3.client(
 
 def slugify(text, fallback):
     s = re.sub(r"[-\s]+", "-", re.sub(r"[^\w\s-]", "", text.lower()).strip())
-    return s if s else f"dramabox-{fallback}"
+    return s[:80].strip("-") if s else f"dramabox-{fallback}"
 
 def upload(local, key, ctype):
     s3.upload_file(local, R2_BUCKET, key, ExtraArgs={"ContentType": ctype})
@@ -40,19 +40,19 @@ def clean_vtt(raw):
         txt = "WEBVTT\n\n" + re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", txt)
     return txt.encode("utf-8")
 
-def fetch_json(url, params):
+def fetch_json(url, params=None):
     last = ""
     for i in range(1, 4):
         try:
             r = session.get(url, params=params, headers=HEADERS, timeout=90)
             last = r.text.strip()
             idx = last.find("{")
-            if idx != -1:
+            if idx != -1 and "Cannot GET" not in last:
                 return json.JSONDecoder().raw_decode(last[idx:])[0]
         except Exception as e:
             print(f"Retry {i}: {e}")
-        time.sleep(3)
-    raise Exception(f"Invalid response: {last[:300]}")
+        time.sleep(2)
+    raise Exception(f"Invalid response ({url}): {last[:250]}")
 
 def extract_stream(ep):
     for k in ["videoUrl", "streamUrl", "m3u8Url", "mp4", "url", "playUrl"]:
@@ -65,7 +65,7 @@ def extract_stream(ep):
             return best["videoPath"]
     return ""
 
-def run(book_id, lang="en"):
+def run(book_id, lang="ar"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
 
@@ -78,7 +78,8 @@ def run(book_id, lang="en"):
     cover = book.get("coverWap") or book.get("cover") or book.get("thumbnail") or ""
     genres = book.get("tags") or book.get("tagNames") or book.get("genres") or []
 
-    eps_res = fetch_json(f"{BASE}/v1/dramabox/api/dramabox/allepisodes", {"bookId": book_id, "lang": lang})
+    # المسار الصحيح بحرف E كبير: allEpisode
+    eps_res = fetch_json(f"{BASE}/v1/dramabox/api/dramabox/allEpisode", {"bookId": book_id, "lang": lang})
     e_root = eps_res.get("data") if isinstance(eps_res.get("data"), dict) else eps_res
     eps = e_root.get("chapterList") or e_root.get("episodes") or e_root.get("list") or (eps_res.get("data") if isinstance(eps_res.get("data"), list) else [])
     if not eps: raise Exception(f"No episodes found: {json.dumps(eps_res, ensure_ascii=False)[:350]}")
@@ -99,7 +100,7 @@ def run(book_id, lang="en"):
     for i, ep in enumerate(eps, 1):
         raw_idx = ep.get("chapterIndex")
         num = (int(raw_idx) + 1) if raw_idx is not None else int(ep.get("episode") or i)
-        ep_title = ep.get("chapterName") or ep.get("title") or f"Episode {num}"
+        ep_title = ep.get("chapterName") or ep.get("title") or f"الحلقة {num}"
         stream = extract_stream(ep)
         if not stream:
             locked += 1
@@ -150,4 +151,4 @@ def run(book_id, lang="en"):
     open("catalog.json", "w", encoding="utf-8").write(json.dumps(cat, ensure_ascii=False, indent=2))
     print("Done! Catalog:", upload("catalog.json", "dramas/catalog.json", "application/json; charset=utf-8"))
 
-run(os.environ["BOOK_ID"].strip(), os.environ.get("LANG", "en").strip())
+run(os.environ["BOOK_ID"].strip(), os.environ.get("LANG", "ar").strip())
