@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       drama_id:
-        description: 'معرّف المسلسل في DramaWave (مثال: P8vX5y7z1w أو الرقم من /search)'
+        description: 'معرّف المسلسل في DramaWave (مثال: Teon0dGUXX)'
         required: true
         type: string
       lang:
         description: 'اللغة المسموحة (ar = عربي | en = إنجليزي | es = إسباني | fr = فرنسي)'
         required: true
-        default: 'ar'
+        default: 'en'
         type: string
 
 jobs:
@@ -27,13 +27,21 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 3. تثبيت ffmpeg و yt-dlp والمكتبات المطلوبة
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          pip install requests boto3 yt-dlp
+      - name: 3. استرجاع yt-dlp والمكتبات من الكاش
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: python-deps-v1-${{ runner.os }}
 
-      - name: 4. سحب الحلقات والترجمات ورفعها إلى Cloudflare R2
+      - name: 4. تثبيت المكتبات (يعمل مرة واحدة فقط عند عدم وجود كاش)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install requests boto3 yt-dlp
+
+      - name: 5. سحب الحلقات والترجمات ورفعها إلى Cloudflare R2
         env:
           APISHORT_API_KEY: ${{ secrets.APISHORT_API_KEY }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
@@ -43,4 +51,4 @@ jobs:
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
           DRAMA_ID: ${{ github.event.inputs.drama_id }}
           LANG: ${{ github.event.inputs.lang }}
-        run: python import_dramawave.py
+        run: .venv/bin/python import_dramawave.py
