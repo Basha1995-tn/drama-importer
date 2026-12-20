@@ -1,16 +1,13 @@
 import os, re, glob, json, time, subprocess, requests, boto3
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 from botocore.client import Config
 
 BASE = "https://apishort.com"
+API_KEY = os.environ["APISHORT_API_KEY"].strip()
 HEADERS = {
-    "X-API-Key": os.environ["APISHORT_API_KEY"].strip(),
+    "X-API-Key": API_KEY,
     "Accept": "application/json",
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0 Safari/537.36"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
 }
-session = requests.Session()
-session.mount("https://", HTTPAdapter(max_retries=Retry(total=3, backoff_factor=3, status_forcelist=[429, 500, 502, 503, 504])))
 
 R2_BUCKET = os.environ["R2_BUCKET_NAME"].strip()
 R2_URL = os.environ["R2_PUBLIC_URL"].strip().rstrip("/")
@@ -27,7 +24,7 @@ s3 = boto3.client(
 
 def slugify(text, fallback):
     s = re.sub(r"[-\s]+", "-", re.sub(r"[^\w\s-]", "", text.lower()).strip())
-    return s if s else f"dramawave-{fallback}"
+    return s[:80].strip("-") if s else f"dramawave-{fallback}"
 
 def upload(local, key, ctype):
     s3.upload_file(local, R2_BUCKET, key, ExtraArgs={"ContentType": ctype})
@@ -41,36 +38,37 @@ def clean_vtt(raw):
     return txt.encode("utf-8")
 
 def fetch_json(url, params):
+    params = {**params, "api_key": API_KEY}
     last = ""
-    for i in range(1, 4):
+    for i in range(1, 5):
         try:
-            r = session.get(url, params=params, headers=HEADERS, timeout=90)
+            print(f"Attempt {i}: Requesting {url} (waiting up to 120s)...")
+            r = requests.get(url, params=params, headers=HEADERS, timeout=120)
             last = r.text.strip()
-            idx = last.find("{")
-            if idx != -1:
-                return json.JSONDecoder().raw_decode(last[idx:])[0]
+            if r.status_code == 200:
+                indices = [idx for idx in (last.find("{"), last.find("[")) if idx != -1]
+                if indices:
+                    return json.JSONDecoder().raw_decode(last[min(indices):])[0]
+            print(f"Status {r.status_code}, waiting 10s before retry...")
         except Exception as e:
-            print(f"Retry {i}: {e}")
-        time.sleep(3)
-    raise Exception(f"Invalid response: {last[:300]}")
+            print(f"Attempt {i} error: {e}")
+        time.sleep(10)
+    raise Exception(f"Failed after 4 attempts: {last[:300]}")
 
 def run(drama_id, lang="en"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
-    
-    url = f"{BASE}/v1/dramawave/api/drama/{drama_id}"
-    print(f"Fetching {url} (lang={lang})...")
-    res = fetch_json(url, {"lang": lang})
-    
+
+    res = fetch_json(f"{BASE}/v1/dramawave/api/drama/{drama_id}", {"lang": lang})
     data = res.get("data") if isinstance(res.get("data"), dict) else res
     info = data.get("info") if isinstance(data.get("info"), dict) else data
 
     title = info.get("title") or info.get("name") or f"DramaWave {drama_id}"
     desc = info.get("desc") or info.get("description") or info.get("intro") or f"Watch {title}."
     cover = info.get("cover") or info.get("thumbnail") or ""
-    genres = info.get("tags") or info.get("genres") or []
+    genres = info.get("series_tag") or info.get("tags") or info.get("genres") or []
     eps = info.get("episode_list") or data.get("episode_list") or info.get("episodes") or data.get("episodes") or []
-    
+
     if not eps: raise Exception(f"No episodes found: {json.dumps(res, ensure_ascii=False)[:350]}")
 
     folder, sid = slugify(title, drama_id), f"dramawave-{drama_id}"
@@ -78,7 +76,7 @@ def run(drama_id, lang="en"):
 
     if cover:
         try:
-            ir = session.get(cover, headers=HEADERS, timeout=30)
+            ir = requests.get(cover, headers=HEADERS, timeout=30)
             if ir.status_code == 200 and len(ir.content) > 1000:
                 open("cover.jpg", "wb").write(ir.content)
                 cover = upload("cover.jpg", f"dramas/{folder}/cover.jpg", "image/jpeg")
@@ -110,7 +108,7 @@ def run(drama_id, lang="en"):
             if su and sl in LANGS and sl not in seen:
                 try:
                     vf = f"ep_{num}_{sl}.vtt"
-                    open(vf, "wb").write(clean_vtt(session.get(su, headers=HEADERS, timeout=30).content))
+                    open(vf, "wb").write(clean_vtt(requests.get(su, headers=HEADERS, timeout=30).content))
                     subs.append({"language": sl, "label": LANGS[sl], "url": upload(vf, f"dramas/{folder}/{vf}", "text/vtt; charset=utf-8")})
                     seen.add(sl)
                 except Exception: pass
