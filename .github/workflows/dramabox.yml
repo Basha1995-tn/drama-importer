@@ -27,11 +27,19 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 3. تثبيت ffmpeg و yt-dlp والمكتبات المطلوبة
+      - name: 3. استرجاع yt-dlp والمكتبات من الكاش
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: .venv
+          key: python-deps-v1-${{ runner.os }}
+
+      - name: 4. تثبيت المكتبات (يعمل مرة واحدة فقط عند عدم وجود كاش)
+        if: steps.cache-deps.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-          pip install requests boto3 yt-dlp
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install requests boto3 yt-dlp
 
       - name: 4. سحب الحلقات والترجمات ورفعها إلى Cloudflare R2
         env:
