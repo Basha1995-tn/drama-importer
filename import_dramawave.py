@@ -54,26 +54,14 @@ def fetch_json(url, params):
         time.sleep(3)
     raise Exception(f"Invalid response: {last[:300]}")
 
-def run(drama_id, lang="ar"):
+def run(drama_id, lang="en"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
-    endpoints = [
-        (f"{BASE}/v1/dramawave/drama/{drama_id}", {"lang": lang}),
-        (f"{BASE}/v1/dramawave/drama/detail", {"id": drama_id, "lang": lang}),
-        (f"{BASE}/v1/dramawave/detail/{drama_id}", {"lang": lang}),
-        (f"{BASE}/v1/dramawave/api/drama/{drama_id}", {"lang": lang}),
-    ]
-    res = None
-    for ep_url, ep_params in endpoints:
-        try:
-            res = fetch_json(ep_url, ep_params)
-            if isinstance(res, dict) and res:
-                print(f"Success with endpoint: {ep_url}")
-                break
-        except Exception as e:
-            print(f"Path failed ({ep_url}): {e}")
-    if not res:
-        raise Exception("All DramaWave endpoint paths returned 404.")
+    
+    url = f"{BASE}/v1/dramawave/api/drama/{drama_id}"
+    print(f"Fetching {url} (lang={lang})...")
+    res = fetch_json(url, {"lang": lang})
+    
     data = res.get("data") if isinstance(res.get("data"), dict) else res
     info = data.get("info") if isinstance(data.get("info"), dict) else data
 
@@ -81,8 +69,9 @@ def run(drama_id, lang="ar"):
     desc = info.get("desc") or info.get("description") or info.get("intro") or f"Watch {title}."
     cover = info.get("cover") or info.get("thumbnail") or ""
     genres = info.get("tags") or info.get("genres") or []
-    eps = info.get("episode_list") or data.get("episode_list") or info.get("episodes") or []
-    if not eps: raise Exception(f"No episodes found: {json.dumps(res)[:300]}")
+    eps = info.get("episode_list") or data.get("episode_list") or info.get("episodes") or data.get("episodes") or []
+    
+    if not eps: raise Exception(f"No episodes found: {json.dumps(res, ensure_ascii=False)[:350]}")
 
     folder, sid = slugify(title, drama_id), f"dramawave-{drama_id}"
     print(f"Importing {title} -> dramas/{folder}/ ({len(eps)} eps)")
@@ -150,4 +139,4 @@ def run(drama_id, lang="ar"):
     open("catalog.json", "w", encoding="utf-8").write(json.dumps(cat, ensure_ascii=False, indent=2))
     print("Done! Catalog:", upload("catalog.json", "dramas/catalog.json", "application/json; charset=utf-8"))
 
-run(os.environ["DRAMA_ID"].strip(), os.environ.get("LANG", "ar").strip())
+run(os.environ["DRAMA_ID"].strip(), os.environ.get("LANG", "en").strip())
