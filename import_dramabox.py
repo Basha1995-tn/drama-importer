@@ -46,9 +46,10 @@ def fetch_json(url, params=None):
         try:
             r = session.get(url, params=params, headers=HEADERS, timeout=90)
             last = r.text.strip()
-            idx = last.find("{")
-            if idx != -1 and "Cannot GET" not in last:
-                return json.JSONDecoder().raw_decode(last[idx:])[0]
+            indices = [idx for idx in (last.find("{"), last.find("[")) if idx != -1]
+            if indices and "Cannot GET" not in last:
+                start = min(indices)
+                return json.JSONDecoder().raw_decode(last[start:])[0]
         except Exception as e:
             print(f"Retry {i}: {e}")
         time.sleep(2)
@@ -79,8 +80,11 @@ def run(book_id, lang="ar"):
     genres = book.get("tags") or book.get("tagNames") or book.get("genres") or []
 
     eps_res = fetch_json(f"{BASE}/v1/dramabox/api/dramabox/allepisode", {"bookId": book_id})
-    e_root = eps_res.get("data") if isinstance(eps_res.get("data"), dict) else eps_res
-    eps = e_root.get("chapterList") or e_root.get("episodes") or e_root.get("list") or (eps_res.get("data") if isinstance(eps_res.get("data"), list) else [])
+    if isinstance(eps_res, list):
+        eps = eps_res
+    else:
+        e_root = eps_res.get("data") if isinstance(eps_res.get("data"), dict) else eps_res
+        eps = e_root.get("chapterList") or e_root.get("episodes") or e_root.get("list") or (eps_res.get("data") if isinstance(eps_res.get("data"), list) else [])
     if not eps: raise Exception(f"No episodes found: {json.dumps(eps_res, ensure_ascii=False)[:350]}")
 
     folder, sid = slugify(title, book_id), f"dramabox-{book_id}"
