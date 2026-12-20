@@ -8,7 +8,6 @@ import requests
 import boto3
 from botocore.client import Config
 
-# --- إعدادات APIShort (FlickReels) ---
 APISHORT_BASE = "https://apishort.com"
 APISHORT_KEY = os.environ["APISHORT_API_KEY"].strip()
 HEADERS = {"X-API-Key": APISHORT_KEY}
@@ -16,7 +15,6 @@ BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
 }
 
-# --- إعدادات Cloudflare R2 ---
 R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"].strip()
 R2_ACCESS_KEY = os.environ["R2_ACCESS_KEY_ID"].strip()
 R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"].strip()
@@ -59,19 +57,32 @@ def normalize_to_vtt(raw_bytes):
         text = "WEBVTT\n\n" + text
     return text.encode("utf-8")
 
+def fetch_batchload_with_fallback(playlet_id, preferred_lang):
+    """يجرب اللغة المختارة أولاً، وإذا كانت فارغة يجرب بقية اللغات تلقائياً"""
+    langs_to_try = [preferred_lang] + [k for k in ["12", "1", "5", "11", "6"] if k != preferred_lang]
+    last_res = {}
+
+    for code in langs_to_try:
+        print(f"Trying FlickReels batchload for id={playlet_id} with lang={code}...")
+        res = requests.get(
+            f"{APISHORT_BASE}/v1/flickreels/batchload/{playlet_id}",
+            params={"lang": code},
+            headers=HEADERS,
+            timeout=25
+        ).json()
+        last_res = res
+
+        data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        episodes = data.get("list") or []
+        if len(episodes) > 0:
+            print(f"Found {len(episodes)} episodes using lang={code}!")
+            return data, episodes, code
+
+    raise Exception(f"لم يتم العثور على حلقات للمسلسل {playlet_id} بأي لغة. رد السيرفر: {json.dumps(last_res, ensure_ascii=False)[:400]}")
+
 def import_flickreels(playlet_id, lang_code="1"):
-    print(f"Fetching FlickReels batchload for id={playlet_id}, lang={lang_code}...")
-    res = requests.get(
-        f"{APISHORT_BASE}/v1/flickreels/batchload/{playlet_id}",
-        params={"lang": lang_code},
-        headers=HEADERS,
-        timeout=25
-    ).json()
+    data, episodes_raw, active_lang = fetch_batchload_with_fallback(playlet_id, str(lang_code).strip())
 
-    data = res.get("data") if isinstance(res.get("data"), dict) else res
-    episodes_raw = data.get("list") or []
-
-    # استخراج العنوان من الجذر أو من اسم الحلقة الأولى (مثل "Tak Bisa Melepasmu-EP.1")
     first_ep_title = episodes_raw[0].get("chapter_title", "") if episodes_raw else ""
     inferred_title = re.sub(r"[-_\s]*EP\.?\s*\d+$", "", first_ep_title, flags=re.IGNORECASE).strip()
 
@@ -92,9 +103,9 @@ def import_flickreels(playlet_id, lang_code="1"):
 
     folder_name = make_folder_name(title, playlet_id)
     series_id = f"flickreels-{playlet_id}"
-    sub_lang, sub_label = LANG_MAP.get(str(lang_code).strip(), ("en", "English"))
+    sub_lang, sub_label = LANG_MAP.get(active_lang, ("en", "English"))
 
-    print(f"Title: {title} -> Folder: dramas/{folder_name}/ | Episodes: {len(episodes_raw)}")
+    print(f"Title: {title} -> Folder: dramas/{folder_name}/")
 
     cover_r2_url = cover_url
     if cover_url:
@@ -155,6 +166,10 @@ def import_flickreels(playlet_id, lang_code="1"):
             "subtitles": saved_subs
         })
         time.sleep(0.5)
+
+    # حماية الكتالوج: لا ترفع أو تحدث الفهرس إذا لم يتم تحميل أي حلقة
+    if len(saved_episodes) == 0:
+        raise Exception("لم يتم تحميل أي حلقة بنجاح، تم إلغاء تحديث الكتالوج لحماية البيانات.")
 
     manifest = {
         "id": series_id,
