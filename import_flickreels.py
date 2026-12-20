@@ -24,7 +24,6 @@ R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].strip().rstrip("/")
 LANG_MAP = {
     "1": ("en", "English"),
     "5": ("es", "Español"),
-    "6": ("id", "Indonesia"),
     "11": ("fr", "Français"),
     "12": ("ar", "العربية"),
 }
