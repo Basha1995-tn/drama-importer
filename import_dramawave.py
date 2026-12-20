@@ -2,11 +2,10 @@ import os, re, glob, json, time, subprocess, requests, boto3
 from botocore.client import Config
 
 BASE = "https://apishort.com"
-API_KEY = os.environ["APISHORT_API_KEY"].strip()
 HEADERS = {
-    "X-API-Key": API_KEY,
-    "Accept": "application/json",
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
+    "X-API-Key": os.environ["APISHORT_API_KEY"].strip(),
+    "Accept": "application/json, text/plain, */*",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 }
 
 R2_BUCKET = os.environ["R2_BUCKET_NAME"].strip()
@@ -37,39 +36,45 @@ def clean_vtt(raw):
         txt = "WEBVTT\n\n" + re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", txt)
     return txt.encode("utf-8")
 
-def fetch_json(url, params):
-    params = {**params, "api_key": API_KEY}
+def fetch_drama(drama_id, lang):
+    urls_to_try = [
+        (f"{BASE}/v1/dramawave/api/drama/{drama_id}", None),
+        (f"{BASE}/v1/dramawave/api/drama/{drama_id}", {"lang": lang}),
+    ]
     last = ""
-    for i in range(1, 5):
-        try:
-            print(f"Attempt {i}: Requesting {url} (waiting up to 120s)...")
-            r = requests.get(url, params=params, headers=HEADERS, timeout=120)
-            last = r.text.strip()
-            if r.status_code == 200:
-                indices = [idx for idx in (last.find("{"), last.find("[")) if idx != -1]
-                if indices:
-                    return json.JSONDecoder().raw_decode(last[min(indices):])[0]
-            print(f"Status {r.status_code}, waiting 10s before retry...")
-        except Exception as e:
-            print(f"Attempt {i} error: {e}")
-        time.sleep(10)
-    raise Exception(f"Failed after 4 attempts: {last[:300]}")
+    for url, params in urls_to_try:
+        for i in range(1, 4):
+            try:
+                print(f"Attempt {i}: GET {url} params={params}")
+                r = requests.get(url, params=params, headers=HEADERS, timeout=120)
+                last = r.text.strip()
+                if r.status_code == 200 and "{" in last:
+                    parsed = json.JSONDecoder().raw_decode(last[last.find("{"):])[0]
+                    d = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
+                    if d.get("items") or d.get("episode_list"):
+                        return parsed
+                print(f"Status {r.status_code}, waiting 8s...")
+            except Exception as e:
+                print(f"Error: {e}")
+            time.sleep(8)
+    raise Exception(f"Failed to fetch drama {drama_id}: {last[:300]}")
 
 def run(drama_id, lang="en"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
 
-    res = fetch_json(f"{BASE}/v1/dramawave/api/drama/{drama_id}", {"lang": lang})
+    res = fetch_drama(drama_id, lang)
     data = res.get("data") if isinstance(res.get("data"), dict) else res
     info = data.get("info") if isinstance(data.get("info"), dict) else data
 
-    title = info.get("title") or info.get("name") or f"DramaWave {drama_id}"
+    eps = info.get("items") or data.get("items") or info.get("episode_list") or data.get("episode_list") or []
+    if not eps: raise Exception(f"No items found: {json.dumps(res, ensure_ascii=False)[:350]}")
+
+    first_name = eps[0].get("name") or ""
+    title = info.get("title") or info.get("name") or first_name or f"DramaWave {drama_id}"
     desc = info.get("desc") or info.get("description") or info.get("intro") or f"Watch {title}."
     cover = info.get("cover") or info.get("thumbnail") or ""
     genres = info.get("series_tag") or info.get("tags") or info.get("genres") or []
-    eps = info.get("episode_list") or data.get("episode_list") or info.get("episodes") or data.get("episodes") or []
-
-    if not eps: raise Exception(f"No episodes found: {json.dumps(res, ensure_ascii=False)[:350]}")
 
     folder, sid = slugify(title, drama_id), f"dramawave-{drama_id}"
     print(f"Importing {title} -> dramas/{folder}/ ({len(eps)} eps)")
@@ -85,9 +90,9 @@ def run(drama_id, lang="en"):
 
     saved, locked = [], 0
     for i, ep in enumerate(eps, 1):
-        num = int(ep.get("index") or ep.get("episode") or i)
-        ep_title = ep.get("name") or ep.get("title") or f"Episode {num}"
-        stream = ep.get("external_audio_h264_m3u8") or ep.get("m3u8_url") or ep.get("hls_url") or ep.get("video_url")
+        num = int(ep.get("serial_number") or ep.get("index") or ep.get("episode") or i)
+        ep_title = f"Episode {num}"
+        stream = ep.get("720p_mp4") or ep.get("1080p_mp4") or ep.get("m3u8_path") or ep.get("540p_mp4") or ep.get("external_audio_h264_m3u8")
         if not stream:
             locked += 1
             if locked >= 5: break
