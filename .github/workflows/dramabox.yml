@@ -4,13 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       book_id:
-        description: 'رقم المسلسل في DramaBox (مثال: 41000102902)'
+        description: 'رقم المسلسل في DramaBox (مثال: 42000023110)'
         required: true
         type: string
       lang:
         description: 'اللغة المسموحة (ar = عربي | en = إنجليزي | es = إسباني | fr = فرنسي)'
         required: true
-        default: 'en'
+        default: 'ar'
         type: string
 
 jobs:
@@ -27,21 +27,16 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 3. استرجاع yt-dlp والمكتبات من الكاش
-        id: cache-deps
+      - name: 3. تفعيل كاش pip لتسريع التثبيت
         uses: actions/cache@v4
         with:
-          path: .venv
-          key: python-deps-v1-${{ runner.os }}
+          path: ~/.cache/pip
+          key: pip-cache-${{ runner.os }}-v1
 
-      - name: 4. تثبيت المكتبات (يعمل مرة واحدة فقط عند عدم وجود كاش)
-        if: steps.cache-deps.outputs.cache-hit != 'true'
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install requests boto3 yt-dlp
+      - name: 4. تثبيت المكتبات من الكاش المحلي
+        run: pip install requests boto3 yt-dlp
 
-      - name: 4. سحب الحلقات والترجمات ورفعها إلى Cloudflare R2
+      - name: 5. سحب الحلقات والترجمات ورفعها إلى Cloudflare R2
         env:
           APISHORT_API_KEY: ${{ secrets.APISHORT_API_KEY }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
