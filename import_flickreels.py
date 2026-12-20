@@ -21,11 +21,12 @@ R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"].strip()
 R2_BUCKET = os.environ["R2_BUCKET_NAME"].strip()
 R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].strip().rstrip("/")
 
+# اللغات المسموحة فقط (تمت إزالة الإندونيسية نهائياً)
 LANG_MAP = {
+    "12": ("ar", "العربية"),
     "1": ("en", "English"),
     "5": ("es", "Español"),
     "11": ("fr", "Français"),
-    "12": ("ar", "العربية"),
 }
 
 s3 = boto3.client(
@@ -56,53 +57,54 @@ def normalize_to_vtt(raw_bytes):
         text = "WEBVTT\n\n" + text
     return text.encode("utf-8")
 
-def fetch_batchload_with_fallback(playlet_id, preferred_lang):
-    """يجرب اللغة المختارة أولاً، وإذا كانت فارغة يجرب بقية اللغات تلقائياً"""
-    langs_to_try = [preferred_lang] + [k for k in ["12", "1", "5", "11", "6"] if k != preferred_lang]
-    last_res = {}
+def extract_real_title(data, episodes_raw, playlet_id):
+    for key in ["title", "name", "playlet_title", "playlet_name", "drama_title", "book_name"]:
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
 
-    for code in langs_to_try:
-        print(f"Trying FlickReels batchload for id={playlet_id} with lang={code}...")
-        res = requests.get(
-            f"{APISHORT_BASE}/v1/flickreels/batchload/{playlet_id}",
-            params={"lang": code},
-            headers=HEADERS,
-            timeout=25
-        ).json()
-        last_res = res
+    if episodes_raw:
+        first_ep = episodes_raw[0].get("chapter_title", "")
+        cleaned = re.sub(r"[-_\s]*(EP\.?|Episode|الحلقة)\s*\d+$", "", first_ep, flags=re.IGNORECASE).strip()
+        if cleaned and not re.match(r"^(EP\.?|Episode|الحلقة)\s*\d+$", cleaned, flags=re.IGNORECASE):
+            return cleaned
 
-        data = res.get("data") if isinstance(res.get("data"), dict) else {}
-        episodes = data.get("list") or []
-        if len(episodes) > 0:
-            print(f"Found {len(episodes)} episodes using lang={code}!")
-            return data, episodes, code
+    return f"FlickReels {playlet_id}"
 
-    raise Exception(f"لم يتم العثور على حلقات للمسلسل {playlet_id} بأي لغة. رد السيرفر: {json.dumps(last_res, ensure_ascii=False)[:400]}")
+def import_flickreels(playlet_id, lang_code="12"):
+    requested_lang = str(lang_code).strip()
+    if requested_lang not in LANG_MAP:
+        raise Exception(f"اللغة رقم {requested_lang} غير مسموحة. استخدم فقط: 12 (عربي)، 1 (إنجليزي)، 5 (إسباني)، أو 11 (فرنسي).")
 
-def import_flickreels(playlet_id, lang_code="1"):
-    data, episodes_raw, active_lang = fetch_batchload_with_fallback(playlet_id, str(lang_code).strip())
+    sub_lang, sub_label = LANG_MAP[requested_lang]
+    print(f"Fetching FlickReels batchload for id={playlet_id} | Language: {sub_label} ({requested_lang})...")
 
-    first_ep_title = episodes_raw[0].get("chapter_title", "") if episodes_raw else ""
-    inferred_title = re.sub(r"[-_\s]*EP\.?\s*\d+$", "", first_ep_title, flags=re.IGNORECASE).strip()
+    res = requests.get(
+        f"{APISHORT_BASE}/v1/flickreels/batchload/{playlet_id}",
+        params={"lang": requested_lang, "language_id": requested_lang},
+        headers=HEADERS,
+        timeout=25
+    ).json()
 
-    title = (
-        data.get("title")
-        or data.get("name")
-        or data.get("playlet_title")
-        or inferred_title
-        or f"FlickReels {playlet_id}"
-    )
+    data = res.get("data") if isinstance(res.get("data"), dict) else {}
+    episodes_raw = data.get("list") or []
+
+    if len(episodes_raw) == 0:
+        raise Exception(
+            f"لم يتم العثور على حلقات للمسلسل {playlet_id} بلغة {sub_label}. "
+            f"تأكد من رقم playlet_id الصحيح. رد السيرفر: {json.dumps(res, ensure_ascii=False)[:400]}"
+        )
+
+    title = extract_real_title(data, episodes_raw, playlet_id)
     description = (
         data.get("introduce")
         or data.get("description")
         or data.get("intro")
-        or f"Watch {title} on our platform."
+        or f"شاهد مسلسل {title} مترجماً بالكامل."
     )
     cover_url = data.get("cover") or data.get("vertical_cover") or ""
-
     folder_name = make_folder_name(title, playlet_id)
     series_id = f"flickreels-{playlet_id}"
-    sub_lang, sub_label = LANG_MAP.get(active_lang, ("en", "English"))
 
     print(f"Title: {title} -> Folder: dramas/{folder_name}/")
 
@@ -121,7 +123,7 @@ def import_flickreels(playlet_id, lang_code="1"):
 
     for idx, ep in enumerate(episodes_raw, start=1):
         ep_num = int(ep.get("chapter_num") or idx)
-        ep_title = ep.get("chapter_title") or f"Episode {ep_num}"
+        ep_title = ep.get("chapter_title") or f"الحلقة {ep_num}"
         stream_url = ep.get("hls_url") or ep.get("m3u8") or ep.get("video_url")
 
         if not stream_url:
@@ -136,7 +138,7 @@ def import_flickreels(playlet_id, lang_code="1"):
                     "yt-dlp",
                     "-o", local_mp4,
                     "--merge-output-format", "mp4",
-                    "--write-subs", "--sub-langs", "ar,en,es,fr,id", "--convert-subs", "vtt",
+                    "--write-subs", "--sub-langs", "ar,en,es,fr", "--convert-subs", "vtt",
                     stream_url
                 ],
                 check=True
@@ -151,10 +153,11 @@ def import_flickreels(playlet_id, lang_code="1"):
             parts = downloaded_vtt.split(".")
             if len(parts) >= 3:
                 raw_lang = parts[-2].lower().split("-")[0]
-                clean_name = f"ep_{ep_num}_{raw_lang}.vtt"
-                os.rename(downloaded_vtt, clean_name)
-                sub_r2_url = upload_to_r2(clean_name, f"dramas/{folder_name}/{clean_name}", "text/vtt; charset=utf-8")
-                saved_subs.append({"language": raw_lang, "label": sub_label, "url": sub_r2_url})
+                if raw_lang in ["ar", "en", "es", "fr"]:
+                    clean_name = f"ep_{ep_num}_{raw_lang}.vtt"
+                    os.rename(downloaded_vtt, clean_name)
+                    sub_r2_url = upload_to_r2(clean_name, f"dramas/{folder_name}/{clean_name}", "text/vtt; charset=utf-8")
+                    saved_subs.append({"language": raw_lang, "label": sub_label, "url": sub_r2_url})
             if os.path.exists(downloaded_vtt):
                 os.remove(downloaded_vtt)
 
@@ -166,9 +169,8 @@ def import_flickreels(playlet_id, lang_code="1"):
         })
         time.sleep(0.5)
 
-    # حماية الكتالوج: لا ترفع أو تحدث الفهرس إذا لم يتم تحميل أي حلقة
     if len(saved_episodes) == 0:
-        raise Exception("لم يتم تحميل أي حلقة بنجاح، تم إلغاء تحديث الكتالوج لحماية البيانات.")
+        raise Exception("لم يتم تحميل أي حلقة بنجاح، تم إلغاء تحديث الكتالوج.")
 
     manifest = {
         "id": series_id,
@@ -213,4 +215,4 @@ def import_flickreels(playlet_id, lang_code="1"):
     print(f"Info URL: {info_url}")
     print(f"Catalog URL: {catalog_url}")
 
-import_flickreels(os.environ["PLAYLET_ID"].strip(), os.environ.get("LANG_CODE", "1").strip())
+import_flickreels(os.environ["PLAYLET_ID"].strip(), os.environ.get("LANG_CODE", "12").strip())
