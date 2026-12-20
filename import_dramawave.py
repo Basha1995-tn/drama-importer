@@ -5,6 +5,8 @@ import json
 import time
 import subprocess
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 import boto3
 from botocore.client import Config
 
@@ -16,6 +18,11 @@ BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36"
 }
 
+# جلسة اتصال ذكية تعيد المحاولة تلقائياً 3 مرات عند بطء السيرفر
+session = requests.Session()
+retries = Retry(total=3, backoff_factor=3, status_forcelist=[429, 500, 502, 503, 504])
+session.mount("https://", HTTPAdapter(max_retries=retries))
+
 # --- إعدادات Cloudflare R2 ---
 R2_ACCOUNT_ID = os.environ["R2_ACCOUNT_ID"].strip()
 R2_ACCESS_KEY = os.environ["R2_ACCESS_KEY_ID"].strip()
@@ -23,7 +30,6 @@ R2_SECRET_KEY = os.environ["R2_SECRET_ACCESS_KEY"].strip()
 R2_BUCKET = os.environ["R2_BUCKET_NAME"].strip()
 R2_PUBLIC_URL = os.environ["R2_PUBLIC_URL"].strip().rstrip("/")
 
-# اللغات المسموحة فقط
 ALLOWED_LANGS = {
     "ar": "العربية",
     "en": "English",
@@ -53,25 +59,25 @@ def upload_to_r2(local_path, r2_key, content_type):
 
 def normalize_to_vtt(raw_bytes):
     text = raw_bytes.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
-    # إزالة وسوم التلوين الخاصة بـ DramaWave مثل <c.f81c>
     text = re.sub(r"<[^>]+>", "", text)
     if not text.startswith("WEBVTT"):
         text = re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", text)
         text = "WEBVTT\n\n" + text
     return text.encode("utf-8")
 
-def import_dramawave(drama_id, lang="en"):
+def import_dramawave(drama_id, lang="ar"):
     req_lang = str(lang).strip().lower()
     if req_lang not in ALLOWED_LANGS:
         raise Exception(f"اللغة {req_lang} غير مسموحة. استخدم فقط: ar, en, es, fr.")
 
-    print(f"Fetching DramaWave drama={drama_id} with lang={req_lang}...")
-    res = requests.get(
+    print(f"Fetching DramaWave drama={drama_id} with lang={req_lang} (Timeout: 90s + Auto-Retry)...")
+    response = session.get(
         f"{APISHORT_BASE}/v1/dramawave/drama/{drama_id}",
         params={"lang": req_lang},
         headers=HEADERS,
-        timeout=25
-    ).json()
+        timeout=90
+    )
+    res = response.json()
 
     data = res.get("data") if isinstance(res.get("data"), dict) else res
     info = data.get("info") if isinstance(data.get("info"), dict) else data
@@ -100,7 +106,7 @@ def import_dramawave(drama_id, lang="en"):
     cover_r2_url = cover_url
     if cover_url:
         try:
-            img_res = requests.get(cover_url, headers=BROWSER_HEADERS, timeout=15)
+            img_res = session.get(cover_url, headers=BROWSER_HEADERS, timeout=30)
             if img_res.status_code == 200 and len(img_res.content) > 1000:
                 with open("cover.jpg", "wb") as f:
                     f.write(img_res.content)
@@ -149,7 +155,6 @@ def import_dramawave(drama_id, lang="en"):
             print(f"Failed video ep {ep_num}: {e}")
             continue
 
-        # معالجة ورفع ملفات الترجمة باللغات الأربع المسموحة فقط
         saved_subs = []
         added_langs = set()
         raw_subs = ep.get("subtitle_list") or ep.get("subtitles") or []
@@ -160,7 +165,7 @@ def import_dramawave(drama_id, lang="en"):
             if not s_url or raw_lang not in ALLOWED_LANGS or raw_lang in added_langs:
                 continue
             try:
-                sub_bytes = requests.get(s_url, headers=BROWSER_HEADERS, timeout=15).content
+                sub_bytes = session.get(s_url, headers=BROWSER_HEADERS, timeout=30).content
                 local_vtt = f"ep_{ep_num}_{raw_lang}.vtt"
                 with open(local_vtt, "wb") as f:
                     f.write(normalize_to_vtt(sub_bytes))
@@ -245,4 +250,4 @@ def import_dramawave(drama_id, lang="en"):
     print(f"Info URL: {info_url}")
     print(f"Catalog URL: {catalog_url}")
 
-import_dramawave(os.environ["DRAMA_ID"].strip(), os.environ.get("LANG", "en").strip())
+import_dramawave(os.environ["DRAMA_ID"].strip(), os.environ.get("LANG", "ar").strip())
