@@ -32,7 +32,8 @@ s3 = boto3.client(
 def make_folder_name(title, fallback_id):
     clean = re.sub(r"[^\w\s-]", "", title.lower()).strip()
     clean = re.sub(r"[-\s]+", "-", clean)
-    return clean if clean else f"stardust-{fallback_id}"
+    # Add the vid so two dramas never share the same folder
+    return f"{clean}-{fallback_id}" if clean else f"stardust-{fallback_id}"
 
 def upload_to_r2(local_path, r2_key, content_type):
     s3.upload_file(local_path, R2_BUCKET, r2_key, ExtraArgs={"ContentType": content_type})
