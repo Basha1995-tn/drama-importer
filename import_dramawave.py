@@ -57,7 +57,23 @@ def fetch_json(url, params):
 def run(drama_id, lang="ar"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
-    res = fetch_json(f"{BASE}/v1/dramawave/drama/{drama_id}", {"lang": lang})
+    endpoints = [
+        (f"{BASE}/v1/dramawave/drama/{drama_id}", {"lang": lang}),
+        (f"{BASE}/v1/dramawave/drama/detail", {"id": drama_id, "lang": lang}),
+        (f"{BASE}/v1/dramawave/detail/{drama_id}", {"lang": lang}),
+        (f"{BASE}/v1/dramawave/api/drama/{drama_id}", {"lang": lang}),
+    ]
+    res = None
+    for ep_url, ep_params in endpoints:
+        try:
+            res = fetch_json(ep_url, ep_params)
+            if isinstance(res, dict) and res:
+                print(f"Success with endpoint: {ep_url}")
+                break
+        except Exception as e:
+            print(f"Path failed ({ep_url}): {e}")
+    if not res:
+        raise Exception("All DramaWave endpoint paths returned 404.")
     data = res.get("data") if isinstance(res.get("data"), dict) else res
     info = data.get("info") if isinstance(data.get("info"), dict) else data
 
