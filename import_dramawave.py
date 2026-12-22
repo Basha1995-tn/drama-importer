@@ -37,15 +37,9 @@ def clean_vtt(raw):
     return txt.encode("utf-8")
 
 def fetch_drama(drama_id, lang):
-    urls_to_try = [
-        (f"{BASE}/v1/dramawave/api/drama/{drama_id}", None),
-        (f"{BASE}/v1/dramawave/api/drama/{drama_id}", {"lang": lang}),
-    ]
-    last = ""
-    for url, params in urls_to_try:
+    for url, params in [(f"{BASE}/v1/dramawave/api/drama/{drama_id}", None), (f"{BASE}/v1/dramawave/api/drama/{drama_id}", {"lang": lang})]:
         for i in range(1, 4):
             try:
-                print(f"Attempt {i}: GET {url} params={params}")
                 r = requests.get(url, params=params, headers=HEADERS, timeout=120)
                 last = r.text.strip()
                 if r.status_code == 200 and "{" in last:
@@ -53,13 +47,12 @@ def fetch_drama(drama_id, lang):
                     d = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
                     if d.get("items") or d.get("episode_list"):
                         return parsed
-                print(f"Status {r.status_code}, waiting 8s...")
             except Exception as e:
-                print(f"Error: {e}")
-            time.sleep(8)
-    raise Exception(f"Failed to fetch drama {drama_id}: {last[:300]}")
+                print(f"Retry {i}: {e}")
+            time.sleep(5)
+    raise Exception(f"Failed to fetch drama {drama_id}")
 
-def run(drama_id, lang="en"):
+def run(drama_id, lang="ar"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
 
@@ -68,10 +61,9 @@ def run(drama_id, lang="en"):
     info = data.get("info") if isinstance(data.get("info"), dict) else data
 
     eps = info.get("items") or data.get("items") or info.get("episode_list") or data.get("episode_list") or []
-    if not eps: raise Exception(f"No items found: {json.dumps(res, ensure_ascii=False)[:350]}")
+    if not eps: raise Exception("No items found")
 
-    first_name = eps[0].get("name") or ""
-    title = info.get("title") or info.get("name") or first_name or f"DramaWave {drama_id}"
+    title = info.get("title") or info.get("name") or eps[0].get("name") or f"DramaWave {drama_id}"
     desc = info.get("desc") or info.get("description") or info.get("intro") or f"Watch {title}."
     cover = info.get("cover") or info.get("thumbnail") or ""
     genres = info.get("series_tag") or info.get("tags") or info.get("genres") or []
@@ -92,7 +84,7 @@ def run(drama_id, lang="en"):
     for i, ep in enumerate(eps, 1):
         num = int(ep.get("serial_number") or ep.get("index") or ep.get("episode") or i)
         ep_title = f"Episode {num}"
-        stream = ep.get("720p_mp4") or ep.get("1080p_mp4") or ep.get("m3u8_path") or ep.get("540p_mp4") or ep.get("external_audio_h264_m3u8")
+        stream = ep.get("720p_mp4") or ep.get("1080p_mp4") or ep.get("m3u8_path") or ep.get("540p_mp4")
         if not stream:
             locked += 1
             if locked >= 5: break
@@ -100,9 +92,13 @@ def run(drama_id, lang="en"):
         locked = 0
         mp4 = f"ep_{num}.mp4"
         try:
-            # تحميل ودمج الفيديو فقط بدون تعقيد خيارات الترجمة في yt-dlp
-            subprocess.run(["yt-dlp", "-o", mp4, "--merge-output-format", "mp4", stream], check=True)
+            # استخدام ffmpeg مباشرة لضمان إخراج ملف mp4 سليم 100%
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-i", stream, "-c", "copy", "-bsf:a", "aac_adtstoasc", mp4],
+                check=True
+            )
             v_url = upload(mp4, f"dramas/{folder}/{mp4}", "video/mp4")
+            print(f"  -> Uploaded video ep {num}")
         except Exception as e:
             print(f"Ep {num} fail: {e}")
             continue
@@ -110,19 +106,18 @@ def run(drama_id, lang="en"):
         subs, seen = [], set()
         for s in (ep.get("subtitle_list") or ep.get("subtitles") or []):
             sl = (s.get("language") or s.get("lang") or "").lower().split("-")[0]
-            su = s.get("subtitle") or s.get("url") or s.get("vtt")
+            # يفضل رابط vtt الجاهز إن وجد، وإلا يحمل srt ويحوله
+            su = s.get("vtt") or s.get("subtitle") or s.get("url")
             if su and sl in LANGS and sl not in seen:
                 try:
                     vf = f"ep_{num}_{sl}.vtt"
                     open(vf, "wb").write(clean_vtt(requests.get(su, headers=HEADERS, timeout=30).content))
                     subs.append({"language": sl, "label": LANGS[sl], "url": upload(vf, f"dramas/{folder}/{vf}", "text/vtt; charset=utf-8")})
                     seen.add(sl)
-                    print(f"  -> Uploaded [{LANGS[sl]}] subtitle for ep {num}")
-                except Exception as sub_err:
-                    print(f"  -> Sub error ({sl}): {sub_err}")
+                except Exception: pass
 
         saved.append({"episode": num, "title": ep_title, "videoUrl": v_url, "subtitles": subs})
-        time.sleep(0.5)
+        time.sleep(0.3)
 
     if not saved: raise Exception("0 episodes downloaded.")
     info_obj = {"id": sid, "folder": folder, "provider": "dramawave", "title": title, "description": desc, "cover": cover, "language": lang, "genres": genres, "totalEpisodes": len(saved), "episodes": saved}
@@ -136,4 +131,4 @@ def run(drama_id, lang="en"):
     open("catalog.json", "w", encoding="utf-8").write(json.dumps(cat, ensure_ascii=False, indent=2))
     print("Done! Catalog:", upload("catalog.json", "dramas/catalog.json", "application/json; charset=utf-8"))
 
-run(os.environ["DRAMA_ID"].strip(), os.environ.get("LANG", "en").strip())
+run(os.environ["DRAMA_ID"].strip(), os.environ.get("LANG", "ar").strip())
