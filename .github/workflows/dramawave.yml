@@ -27,14 +27,14 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: 3. تفعيل كاش pip لتسريع التثبيت
+      - name: 3. تفعيل كاش pip
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: pip-cache-${{ runner.os }}-v1
+          key: pip-cache-${{ runner.os }}-v2
 
-      - name: 4. تثبيت المكتبات من الكاش المحلي
-        run: pip install requests boto3 yt-dlp
+      - name: 4. تثبيت المكتبات المطلوبة
+        run: python -m pip install --upgrade pip && python -m pip install requests boto3 yt-dlp
 
       - name: 5. سحب الحلقات والترجمات ورفعها إلى Cloudflare R2
         env:
@@ -46,4 +46,4 @@ jobs:
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
           DRAMA_ID: ${{ github.event.inputs.drama_id }}
           LANG: ${{ github.event.inputs.lang }}
-        run: .venv/bin/python import_dramawave.py
+        run: python import_dramawave.py
