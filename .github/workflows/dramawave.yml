@@ -1,9 +1,3 @@
-سبب هذا الخطأ هو أننا حذفنا سطر تثبيت ffmpeg من ملف .github/workflows/dramawave.yml في التحديث السابق، واتضح أن النسخة الحالية من سيرفر GitHub لا تحتوي عليه مسبقاً.
-
-الحل الفوري (إعادة سطر ffmpeg مع إبقاء الكاش السريع للمكتبات)
-
-افتح ملف .github/workflows/dramawave.yml في GitHub، واستبدل محتواه بالكامل بهذه النسخة المضمونة:
-yaml
 name: Import DramaWave Series to Cloudflare R2
 
 on:
@@ -55,6 +49,3 @@ jobs:
           DRAMA_ID: ${{ github.event.inputs.drama_id }}
           LANG: ${{ github.event.inputs.lang }}
         run: python import_dramawave.py
-Utilisez le code avec précaution.
-• ملاحظة: تأكد من إبقاء سطر sudo apt-get update && sudo apt-get install -y ffmpeg في بقية ملفات .yml لديك (dramabox.yml، flickreels.yml، stardust.yml، import.yml) لأن yt-dlp و ffmpeg يحتاجان إليه لدمج الفيديوهات بصيغة .mp4.
-احفظ التعديل في dramawave.yml وأعد تشغيل المهمة على AQ2IXUJpy9، وأخبرني بنجاح رفع الحلقات الـ 34 إلى R2!
