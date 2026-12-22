@@ -1,4 +1,4 @@
-import os, re, glob, json, time, subprocess, requests, boto3
+import os, re, json, time, subprocess, requests, boto3
 from botocore.client import Config
 
 BASE = "https://apishort.com"
@@ -100,7 +100,8 @@ def run(drama_id, lang="en"):
         locked = 0
         mp4 = f"ep_{num}.mp4"
         try:
-            subprocess.run(["yt-dlp", "-o", mp4, "--merge-output-format", "mp4", "--write-subs", "--sub-langs", "ar,en,es,fr", "--convert-subs", "vtt", stream], check=True)
+            # تحميل ودمج الفيديو فقط بدون تعقيد خيارات الترجمة في yt-dlp
+            subprocess.run(["yt-dlp", "-o", mp4, "--merge-output-format", "mp4", stream], check=True)
             v_url = upload(mp4, f"dramas/{folder}/{mp4}", "video/mp4")
         except Exception as e:
             print(f"Ep {num} fail: {e}")
@@ -116,16 +117,9 @@ def run(drama_id, lang="en"):
                     open(vf, "wb").write(clean_vtt(requests.get(su, headers=HEADERS, timeout=30).content))
                     subs.append({"language": sl, "label": LANGS[sl], "url": upload(vf, f"dramas/{folder}/{vf}", "text/vtt; charset=utf-8")})
                     seen.add(sl)
-                except Exception: pass
-
-        for dv in glob.glob(f"ep_{num}.*.vtt"):
-            sl = dv.split(".")[-2].lower().split("-")[0]
-            if sl in LANGS and sl not in seen:
-                vf = f"ep_{num}_{sl}.vtt"
-                os.rename(dv, vf)
-                subs.append({"language": sl, "label": LANGS[sl], "url": upload(vf, f"dramas/{folder}/{vf}", "text/vtt; charset=utf-8")})
-                seen.add(sl)
-            if os.path.exists(dv): os.remove(dv)
+                    print(f"  -> Uploaded [{LANGS[sl]}] subtitle for ep {num}")
+                except Exception as sub_err:
+                    print(f"  -> Sub error ({sl}): {sub_err}")
 
         saved.append({"episode": num, "title": ep_title, "videoUrl": v_url, "subtitles": subs})
         time.sleep(0.5)
