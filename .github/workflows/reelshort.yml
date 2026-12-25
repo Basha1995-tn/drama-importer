@@ -1,0 +1,51 @@
+name: Import ReelShort Series to Cloudflare R2
+
+on:
+  workflow_dispatch:
+    inputs:
+      book_id:
+        description: 'معرّف المسلسل في ReelShort (مثال: 65322645a98b06b34b0499d0)'
+        required: true
+        type: string
+      lang:
+        description: 'اللغة المسموحة (ar = عربي | en = إنجليزي | es = إسباني | fr = فرنسي)'
+        required: true
+        default: 'ar'
+        type: string
+
+jobs:
+  import-reelshort:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: 1. جلب كود السكربت من المستودع
+        uses: actions/checkout@v4
+
+      - name: 2. إعداد بيئة Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 3. تفعيل كاش pip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: pip-cache-${{ runner.os }}-v2
+
+      - name: 4. تثبيت ffmpeg والمكتبات المطلوبة
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          python -m pip install --upgrade pip && python -m pip install requests boto3
+
+      - name: 5. سحب الحلقات والترجمات ورفعها إلى Cloudflare R2
+        env:
+          APISHORT_API_KEY: ${{ secrets.APISHORT_API_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          BOOK_ID: ${{ github.event.inputs.book_id }}
+          LANG: ${{ github.event.inputs.lang }}
+        run: python import_reelshort.py
