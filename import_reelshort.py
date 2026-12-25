@@ -50,19 +50,18 @@ def fetch_json(url, params=None):
         time.sleep(3)
     raise Exception(f"Failed ({url}): {last[:250]}")
 
-def extract_stream(v_data):
-    if not isinstance(v_data, dict): return ""
+def extract_stream(ep):
+    if not isinstance(ep, dict): return ""
+    streams = ep.get("streams") or ep.get("video_list") or ep.get("videos") or []
+    if isinstance(streams, list) and streams:
+        best = next((s for s in streams if isinstance(s, dict) and s.get("quality") == "720p" and s.get("url")), None)
+        if not best:
+            best = next((s for s in streams if isinstance(s, dict) and s.get("url")), None)
+        if best and best.get("url"):
+            return best["url"]
     for k in ["video_url", "streamUrl", "m3u8", "hls_url", "play_url", "url"]:
-        if isinstance(v_data.get(k), str) and v_data[k].startswith("http"):
-            return v_data[k]
-    for list_key in ["video_list", "videos", "qualities"]:
-        v_list = v_data.get(list_key)
-        if isinstance(v_list, list):
-            for item in v_list:
-                if isinstance(item, dict):
-                    u = item.get("url") or item.get("video_url") or item.get("play_url")
-                    if u and str(u).startswith("http"):
-                        return u
+        if isinstance(ep.get(k), str) and ep[k].startswith("http"):
+            return ep[k]
     return ""
 
 def run(book_id, lang="en"):
@@ -78,26 +77,21 @@ def run(book_id, lang="en"):
     cover = data.get("pic") or data.get("book_pic") or data.get("cover") or ""
     genres = data.get("theme") or data.get("tag") or data.get("tags") or []
 
-    print(f"Fetching ReelShort chapters={book_id}...")
-    ch_res = fetch_json(f"{BASE}/v1/reelshort/chapters/{book_id}", {"lang": lang})
-    if isinstance(ch_res, list):
-        chapters = ch_res
-    elif isinstance(ch_res, dict):
-        c_data = ch_res.get("data")
-        if isinstance(c_data, list):
-            chapters = c_data
-        elif isinstance(c_data, dict):
-            chapters = c_data.get("chapters") or c_data.get("list") or c_data.get("online_base") or []
-        else:
-            chapters = ch_res.get("chapters") or ch_res.get("list") or []
+    print(f"Fetching ReelShort allepisodes={book_id} (1 request)...")
+    ep_res = fetch_json(f"{BASE}/v1/reelshort/allepisodes/{book_id}", {"lang": lang})
+    if isinstance(ep_res, list):
+        episodes = ep_res
+    elif isinstance(ep_res, dict):
+        e_data = ep_res.get("data") if isinstance(ep_res.get("data"), dict) else ep_res
+        episodes = e_data.get("episodes") or e_data.get("list") or (ep_res.get("data") if isinstance(ep_res.get("data"), list) else [])
     else:
-        chapters = []
+        episodes = []
 
-    if not chapters:
-        raise Exception(f"No chapters found: {json.dumps(ch_res, ensure_ascii=False)[:350]}")
+    if not episodes:
+        raise Exception(f"No episodes found: {json.dumps(ep_res, ensure_ascii=False)[:350]}")
 
     folder, sid = slugify(title, book_id), f"reelshort-{book_id}"
-    print(f"Importing {title} -> dramas/{folder}/ ({len(chapters)} chapters)")
+    print(f"Importing {title} -> dramas/{folder}/ ({len(episodes)} episodes)")
 
     if cover:
         try:
@@ -109,23 +103,10 @@ def run(book_id, lang="en"):
             print(f"Cover skip: {e}")
 
     saved, locked = [], 0
-    for i, ch in enumerate(chapters, 1):
-        if isinstance(ch, dict):
-            num = int(ch.get("serial_number") or ch.get("chapter_num") or ch.get("index") or i)
-            chap_id = str(ch.get("chapter_id") or ch.get("id") or num)
-            ep_title = ch.get("chapter_name") or ch.get("title") or f"Episode {num}"
-            stream = extract_stream(ch)
-            v_data = ch
-        else:
-            num, chap_id, ep_title, stream, v_data = i, str(ch), f"Episode {i}", "", {}
-
-        if not stream:
-            try:
-                v_res = fetch_json(f"{BASE}/v1/reelshort/video/{book_id}/{chap_id}", {"lang": lang})
-                v_data = v_res.get("data") if isinstance(v_res.get("data"), dict) else v_res
-                stream = extract_stream(v_data)
-            except Exception as ve:
-                print(f"Ep {num} video fetch fail: {ve}")
+    for i, ep in enumerate(episodes, 1):
+        num = int(ep.get("episode") or ep.get("serial_number") or i)
+        ep_title = ep.get("name") or ep.get("title") or f"Episode {num}"
+        stream = extract_stream(ep)
 
         if not stream:
             print(f"Skipping ep {num} (locked / no stream URL)")
@@ -140,13 +121,13 @@ def run(book_id, lang="en"):
         try:
             subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", stream, "-c", "copy", "-bsf:a", "aac_adtstoasc", mp4], check=True)
             v_url = upload(mp4, f"dramas/{folder}/{mp4}", "video/mp4")
-            print(f"  -> Uploaded video ep {num}")
+            print(f"  -> Uploaded video ep {num}/{len(episodes)}")
         except Exception as e:
             print(f"Ep {num} ffmpeg fail: {e}")
             continue
 
         subs, seen = [], set()
-        raw_subs = v_data.get("subtitle_list") or v_data.get("subtitles") or (ch.get("subtitle_list") if isinstance(ch, dict) else []) or []
+        raw_subs = ep.get("subtitle_list") or ep.get("subtitles") or []
         for s in raw_subs:
             sl = (s.get("language") or s.get("lang") or s.get("sub_lang") or "").lower().split("-")[0]
             su = s.get("url") or s.get("vtt") or s.get("subtitle") or s.get("sub_url")
@@ -159,7 +140,7 @@ def run(book_id, lang="en"):
                 except Exception: pass
 
         saved.append({"episode": num, "title": ep_title, "videoUrl": v_url, "subtitles": subs})
-        time.sleep(0.5)
+        time.sleep(0.3)
 
     if not saved: raise Exception("0 episodes downloaded.")
     info_obj = {"id": sid, "folder": folder, "provider": "reelshort", "title": title, "description": desc, "cover": cover, "language": lang, "genres": genres, "totalEpisodes": len(saved), "episodes": saved}
