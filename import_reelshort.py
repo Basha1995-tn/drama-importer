@@ -64,19 +64,6 @@ def extract_stream(ep):
             return ep[k]
     return ""
 
-def download_universal_mp4(stream_url, out_mp4):
-    """يفحص ترميز الفيديو؛ إذا كان H.264 ينسخه فوراً، وإذا كان HEVC يحوّله إلى H.264 ليعمل على Chrome"""
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", stream_url],
-        capture_output=True, text=True
-    )
-    codec = probe.stdout.strip().lower()
-    if codec == "h264":
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", stream_url, "-c", "copy", "-bsf:a", "aac_adtstoasc", "-movflags", "+faststart", out_mp4], check=True)
-    else:
-        print(f"  (Converting {codec or 'HEVC'} -> H.264 for Chrome compatibility...)")
-        subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", stream_url, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", out_mp4], check=True)
-
 def run(book_id, lang="en"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
@@ -132,11 +119,11 @@ def run(book_id, lang="en"):
         locked = 0
         mp4 = f"ep_{num}.mp4"
         try:
-            download_universal_mp4(stream, mp4)
+            subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", stream, "-c", "copy", "-bsf:a", "aac_adtstoasc", mp4], check=True)
             v_url = upload(mp4, f"dramas/{folder}/{mp4}", "video/mp4")
             print(f"  -> Uploaded video ep {num}/{len(episodes)}")
         except Exception as e:
-            print(f"Ep {num} fail: {e}")
+            print(f"Ep {num} ffmpeg fail: {e}")
             continue
 
         subs, seen = [], set()
