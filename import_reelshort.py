@@ -1,4 +1,4 @@
-import os, re, glob, json, time, subprocess, requests, boto3
+import os, re, json, time, subprocess, requests, boto3
 from botocore.client import Config
 
 BASE = "https://apishort.com"
@@ -42,41 +42,59 @@ def fetch_json(url, params=None):
         try:
             r = requests.get(url, params=params, headers=HEADERS, timeout=90)
             last = r.text.strip()
-            if r.status_code == 200 and "{" in last:
-                return json.JSONDecoder().raw_decode(last[last.find("{"):])[0]
+            if r.status_code == 200 and ("{" in last or "[" in last):
+                indices = [idx for idx in (last.find("{"), last.find("[")) if idx != -1]
+                return json.JSONDecoder().raw_decode(last[min(indices):])[0]
         except Exception as e:
             print(f"Retry {i}: {e}")
         time.sleep(3)
     raise Exception(f"Failed ({url}): {last[:250]}")
 
 def extract_stream(v_data):
+    if not isinstance(v_data, dict): return ""
     for k in ["video_url", "streamUrl", "m3u8", "hls_url", "play_url", "url"]:
         if isinstance(v_data.get(k), str) and v_data[k].startswith("http"):
             return v_data[k]
-    v_list = v_data.get("video_list") or v_data.get("videos") or []
-    if isinstance(v_list, list) and v_list:
-        for item in v_list:
-            u = item.get("url") or item.get("video_url")
-            if u and str(u).startswith("http"):
-                return u
+    for list_key in ["video_list", "videos", "qualities"]:
+        v_list = v_data.get(list_key)
+        if isinstance(v_list, list):
+            for item in v_list:
+                if isinstance(item, dict):
+                    u = item.get("url") or item.get("video_url") or item.get("play_url")
+                    if u and str(u).startswith("http"):
+                        return u
     return ""
 
-def run(book_id, lang="ar"):
+def run(book_id, lang="en"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
 
-    print(f"Fetching ReelShort series={book_id} (lang={lang})...")
-    res = fetch_json(f"{BASE}/v1/reelshort/series/{book_id}", {"lang": lang})
+    print(f"Fetching ReelShort detail={book_id} (lang={lang})...")
+    res = fetch_json(f"{BASE}/v1/reelshort/detail/{book_id}", {"lang": lang})
     data = res.get("data") if isinstance(res.get("data"), dict) else res
 
-    title = data.get("book_title") or data.get("title") or data.get("name") or f"ReelShort {book_id}"
-    desc = data.get("special_desc") or data.get("description") or data.get("desc") or data.get("intro") or f"Watch {title}."
-    cover = data.get("book_pic") or data.get("cover") or data.get("thumbnail") or ""
-    genres = data.get("tag") or data.get("tags") or data.get("genres") or []
+    title = data.get("title") or data.get("book_title") or data.get("name") or f"ReelShort {book_id}"
+    desc = data.get("desc") or data.get("special_desc") or data.get("description") or f"Watch {title}."
+    cover = data.get("pic") or data.get("book_pic") or data.get("cover") or ""
+    genres = data.get("theme") or data.get("tag") or data.get("tags") or []
 
-    chapters = data.get("online_base") or data.get("chapter_list") or data.get("chapters") or data.get("episodes") or []
+    print(f"Fetching ReelShort chapters={book_id}...")
+    ch_res = fetch_json(f"{BASE}/v1/reelshort/chapters/{book_id}", {"lang": lang})
+    if isinstance(ch_res, list):
+        chapters = ch_res
+    elif isinstance(ch_res, dict):
+        c_data = ch_res.get("data")
+        if isinstance(c_data, list):
+            chapters = c_data
+        elif isinstance(c_data, dict):
+            chapters = c_data.get("chapters") or c_data.get("list") or c_data.get("online_base") or []
+        else:
+            chapters = ch_res.get("chapters") or ch_res.get("list") or []
+    else:
+        chapters = []
+
     if not chapters:
-        raise Exception(f"No chapters found: {json.dumps(res, ensure_ascii=False)[:350]}")
+        raise Exception(f"No chapters found: {json.dumps(ch_res, ensure_ascii=False)[:350]}")
 
     folder, sid = slugify(title, book_id), f"reelshort-{book_id}"
     print(f"Importing {title} -> dramas/{folder}/ ({len(chapters)} chapters)")
@@ -92,22 +110,22 @@ def run(book_id, lang="ar"):
 
     saved, locked = [], 0
     for i, ch in enumerate(chapters, 1):
-        num = int(ch.get("serial_number") or ch.get("chapter_num") or i)
-        chap_id = str(ch.get("chapter_id") or ch.get("id") or "")
-        ep_title = ch.get("chapter_name") or ch.get("title") or f"Episode {num}"
-        if not chap_id:
-            continue
+        if isinstance(ch, dict):
+            num = int(ch.get("serial_number") or ch.get("chapter_num") or ch.get("index") or i)
+            chap_id = str(ch.get("chapter_id") or ch.get("id") or num)
+            ep_title = ch.get("chapter_name") or ch.get("title") or f"Episode {num}"
+            stream = extract_stream(ch)
+            v_data = ch
+        else:
+            num, chap_id, ep_title, stream, v_data = i, str(ch), f"Episode {i}", "", {}
 
-        # محاولة استخراج رابط البث مباشرة أو جلبه من مسار /video/{book_id}/{chapter_id}
-        stream = extract_stream(ch)
-        v_data = ch
         if not stream:
             try:
                 v_res = fetch_json(f"{BASE}/v1/reelshort/video/{book_id}/{chap_id}", {"lang": lang})
                 v_data = v_res.get("data") if isinstance(v_res.get("data"), dict) else v_res
                 stream = extract_stream(v_data)
             except Exception as ve:
-                print(f"Ep {num} fetch fail: {ve}")
+                print(f"Ep {num} video fetch fail: {ve}")
 
         if not stream:
             print(f"Skipping ep {num} (locked / no stream URL)")
@@ -128,7 +146,7 @@ def run(book_id, lang="ar"):
             continue
 
         subs, seen = [], set()
-        raw_subs = v_data.get("subtitle_list") or v_data.get("subtitles") or ch.get("subtitle_list") or []
+        raw_subs = v_data.get("subtitle_list") or v_data.get("subtitles") or (ch.get("subtitle_list") if isinstance(ch, dict) else []) or []
         for s in raw_subs:
             sl = (s.get("language") or s.get("lang") or s.get("sub_lang") or "").lower().split("-")[0]
             su = s.get("url") or s.get("vtt") or s.get("subtitle") or s.get("sub_url")
@@ -155,4 +173,4 @@ def run(book_id, lang="ar"):
     open("catalog.json", "w", encoding="utf-8").write(json.dumps(cat, ensure_ascii=False, indent=2))
     print("Done! Catalog:", upload("catalog.json", "dramas/catalog.json", "application/json; charset=utf-8"))
 
-run(os.environ["BOOK_ID"].strip(), os.environ.get("LANG", "ar").strip())
+run(os.environ["BOOK_ID"].strip(), os.environ.get("LANG", "en").strip())
