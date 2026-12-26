@@ -38,16 +38,17 @@ def clean_vtt(raw):
 
 def fetch_json(url, params=None):
     last = ""
-    for i in range(1, 4):
+    for i in range(1, 5):
         try:
             r = requests.get(url, params=params, headers=HEADERS, timeout=90)
             last = r.text.strip()
             if r.status_code == 200 and ("{" in last or "[" in last):
                 indices = [idx for idx in (last.find("{"), last.find("[")) if idx != -1]
                 return json.JSONDecoder().raw_decode(last[min(indices):])[0]
+            print(f"Attempt {i}: Status {r.status_code}, waiting 6s...")
         except Exception as e:
             print(f"Retry {i}: {e}")
-        time.sleep(3)
+        time.sleep(6)
     raise Exception(f"Failed ({url}): {last[:250]}")
 
 def extract_stream(ep):
@@ -84,33 +85,41 @@ def run(book_id, lang="en"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
 
-    print(f"Fetching GoodShort book={book_id} (lang={lang})...")
-    res = fetch_json(f"{BASE}/v1/goodshort/book/{book_id}", {"lang": lang})
-    d_root = res.get("data") if isinstance(res.get("data"), dict) else res
-    book = d_root.get("book") if isinstance(d_root.get("book"), dict) else d_root
+    # 1. جلب الحلقات أولاً (يحتوي على بيانات المسلسل والحلقات معاً)
+    print(f"Fetching GoodShort chapters={book_id} (lang={lang})...")
+    ch_res = fetch_json(f"{BASE}/v1/goodshort/chapters/{book_id}", {"lang": lang})
+
+    book = {}
+    if isinstance(ch_res, dict):
+        c_data = ch_res.get("data")
+        if isinstance(c_data, dict):
+            book = c_data.get("book") if isinstance(c_data.get("book"), dict) else c_data
+            chapters = c_data.get("list") or c_data.get("chapters") or c_data.get("episodes") or []
+        elif isinstance(c_data, list):
+            chapters = c_data
+        else:
+            chapters = ch_res.get("list") or ch_res.get("chapters") or []
+    elif isinstance(ch_res, list):
+        chapters = ch_res
+    else:
+        chapters = []
+
+    # 2. محاولة جلب التفاصيل الإضافية كبديل اختياري دون إيقاف السكربت عند 502
+    if not book.get("bookName") and not book.get("title"):
+        try:
+            res = fetch_json(f"{BASE}/v1/goodshort/book/{book_id}", {"lang": lang})
+            d_root = res.get("data") if isinstance(res.get("data"), dict) else res
+            book = d_root.get("book") if isinstance(d_root.get("book"), dict) else d_root
+        except Exception as e:
+            print(f"Book detail optional fetch skipped: {e}")
+
+    if not chapters:
+        raise Exception(f"No chapters found: {json.dumps(ch_res, ensure_ascii=False)[:350]}")
 
     title = book.get("bookName") or book.get("title") or book.get("name") or f"GoodShort {book_id}"
     desc = book.get("introduction") or book.get("description") or book.get("desc") or book.get("intro") or f"Watch {title}."
     cover = book.get("cover") or book.get("bookCover") or book.get("thumbnail") or ""
     genres = book.get("labels") or book.get("tags") or book.get("genres") or []
-
-    print(f"Fetching GoodShort chapters={book_id}...")
-    ch_res = fetch_json(f"{BASE}/v1/goodshort/chapters/{book_id}", {"lang": lang})
-    if isinstance(ch_res, list):
-        chapters = ch_res
-    elif isinstance(ch_res, dict):
-        c_data = ch_res.get("data")
-        if isinstance(c_data, list):
-            chapters = c_data
-        elif isinstance(c_data, dict):
-            chapters = c_data.get("list") or c_data.get("chapters") or c_data.get("episodes") or []
-        else:
-            chapters = ch_res.get("list") or ch_res.get("chapters") or ch_res.get("episodes") or []
-    else:
-        chapters = []
-
-    if not chapters:
-        raise Exception(f"No chapters found: {json.dumps(ch_res, ensure_ascii=False)[:350]}")
 
     folder, sid = slugify(title, book_id), f"goodshort-{book_id}"
     print(f"Importing {title} -> dramas/{folder}/ ({len(chapters)} chapters)")
