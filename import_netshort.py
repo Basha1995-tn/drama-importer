@@ -36,20 +36,21 @@ def clean_vtt(raw):
         txt = "WEBVTT\n\n" + re.sub(r"(\d{2}:\d{2}:\d{2}),(\d{3})", r"\1.\2", txt)
     return txt.encode("utf-8")
 
-def fetch_json(url, params=None):
+def fetch_json(url, params=None, retries=3):
     last = ""
-    for i in range(1, 5):
+    for i in range(1, retries + 1):
         try:
             r = requests.get(url, params=params, headers=HEADERS, timeout=90)
             last = r.text.strip()
-            if r.status_code == 200 and ("{" in last or "[" in last):
-                indices = [idx for idx in (last.find("{"), last.find("[")) if idx != -1]
-                return json.JSONDecoder().raw_decode(last[min(indices):])[0]
-            print(f"Attempt {i}: Status {r.status_code}, waiting 6s...")
+            if r.status_code == 200 and "{" in last:
+                return json.JSONDecoder().raw_decode(last[last.find("{"):])[0]
+            if r.status_code == 404:
+                break
+            print(f"Attempt {i}: Status {r.status_code}, waiting 5s...")
         except Exception as e:
             print(f"Retry {i}: {e}")
-        time.sleep(6)
-    raise Exception(f"Failed ({url}): {last[:250]}")
+        time.sleep(5)
+    raise Exception(f"Failed ({url}): {last[:200]}")
 
 def upload_netshort_cover(cover_url, folder):
     if not cover_url: return ""
@@ -69,13 +70,6 @@ def upload_netshort_cover(cover_url, folder):
             print(f"Cover attempt fail: {e}")
     return candidates[-1]
 
-def extract_stream(obj):
-    if not isinstance(obj, dict): return ""
-    for k in ["playVoucher", "videoUrl", "playUrl", "streamUrl", "m3u8", "hlsUrl", "url", "mp4"]:
-        if isinstance(obj.get(k), str) and obj[k].startswith("http"):
-            return obj[k]
-    return ""
-
 def download_universal_mp4(stream_url, out_mp4):
     probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name", "-of", "default=noprint_wrappers=1:nokey=1", stream_url],
@@ -88,44 +82,52 @@ def download_universal_mp4(stream_url, out_mp4):
         print(f"  (Converting {codec or 'HEVC'} -> H.264 for Chrome compatibility...)")
         subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", stream_url, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", out_mp4], check=True)
 
+def try_fetch_optional_meta(play_id, lang):
+    for ep_path in [f"{BASE}/v1/netshort/api/detail/{play_id}", f"{BASE}/v1/netshort/api/get-episode/{play_id}"]:
+        try:
+            res = fetch_json(ep_path, {"lang": lang}, retries=1)
+            d = res.get("data") if isinstance(res.get("data"), dict) else res
+            if d.get("shortPlayName") or d.get("title"):
+                return d
+        except Exception:
+            pass
+    return {}
+
 def run(play_id, lang="en"):
     lang = lang.lower()
     if lang not in LANGS: raise Exception("Allowed langs: ar, en, es, fr")
 
-    print(f"Fetching NetShort get-episode={play_id} (lang={lang})...")
-    res = fetch_json(f"{BASE}/v1/netshort/api/get-episode/{play_id}", {"lang": lang})
-    data = res.get("data") if isinstance(res.get("data"), dict) else res
+    # 1. جلب الحلقة الأولى لمعرفة العدد الإجمالي maxEps والتحقق من الرابط
+    print(f"Fetching NetShort watch/{play_id}/1 (lang={lang})...")
+    first_res = fetch_json(f"{BASE}/v1/netshort/api/watch/{play_id}/1", {"lang": lang})
+    first_data = first_res.get("data") if isinstance(first_res.get("data"), dict) else first_res
+    max_eps = int(first_data.get("maxEps") or 60)
 
-    title = data.get("shortPlayName") or data.get("title") or data.get("name") or f"NetShort {play_id}"
-    desc = data.get("shotIntroduce") or data.get("description") or data.get("intro") or f"Watch {title}."
-    cover_raw = data.get("shortPlayCover") or data.get("cover") or data.get("thumbnail") or ""
-    genres = data.get("shortPlayLabels") or data.get("tags") or data.get("genres") or []
-
-    episodes = data.get("shortPlayEpisodeInfos") or data.get("episodes") or data.get("list") or []
-    if not episodes:
-        raise Exception(f"No episodes found: {json.dumps(res, ensure_ascii=False)[:350]}")
+    # 2. محاولة اختيارية لجلب العنوان والغلاف دون إيقاف السكربت عند 502
+    meta = try_fetch_optional_meta(play_id, lang)
+    title = meta.get("shortPlayName") or meta.get("title") or first_data.get("shortPlayName") or f"NetShort {play_id}"
+    desc = meta.get("shotIntroduce") or meta.get("description") or f"Watch {title}."
+    cover_raw = meta.get("shortPlayCover") or meta.get("cover") or first_data.get("cover") or ""
+    genres = meta.get("shortPlayLabels") or meta.get("tags") or []
 
     folder, sid = slugify(title, play_id), f"netshort-{play_id}"
-    print(f"Importing {title} -> dramas/{folder}/ ({len(episodes)} episodes)")
+    print(f"Importing {title} -> dramas/{folder}/ (maxEps={max_eps})")
     cover = upload_netshort_cover(cover_raw, folder)
 
     saved, locked = [], 0
-    for i, ep in enumerate(episodes, 1):
-        num = int(ep.get("episodeNo") or ep.get("episode") or i)
-        ep_title = ep.get("episodeName") or ep.get("title") or f"Episode {num}"
-        stream = extract_stream(ep)
-        w_data = ep
+    for num in range(1, max_eps + 1):
+        try:
+            w_res = first_res if num == 1 else fetch_json(f"{BASE}/v1/netshort/api/watch/{play_id}/{num}", {"lang": lang}, retries=2)
+            w_data = w_res.get("data") if isinstance(w_res.get("data"), dict) else w_res
+        except Exception as e:
+            print(f"Ep {num} fetch fail: {e}")
+            locked += 1
+            if locked >= 5: break
+            continue
 
+        stream = w_data.get("videoUrl") or w_data.get("playUrl") or w_data.get("streamUrl") or ""
         if not stream:
-            try:
-                w_res = fetch_json(f"{BASE}/v1/netshort/api/watch/{play_id}/{num}", {"lang": lang})
-                w_data = w_res.get("data") if isinstance(w_res.get("data"), dict) else w_res
-                stream = extract_stream(w_data)
-            except Exception as we:
-                print(f"Ep {num} watch fetch fail: {we}")
-
-        if not stream:
-            print(f"Skipping ep {num} (locked / no stream URL)")
+            print(f"Skipping ep {num} (VIP locked / no videoUrl)")
             locked += 1
             if locked >= 5:
                 print("Reached locked VIP episodes. Stopping...")
@@ -137,16 +139,15 @@ def run(play_id, lang="en"):
         try:
             download_universal_mp4(stream, mp4)
             v_url = upload(mp4, f"dramas/{folder}/{mp4}", "video/mp4")
-            print(f"  -> Uploaded video ep {num}/{len(episodes)}")
+            print(f"  -> Uploaded video ep {num}/{max_eps}")
         except Exception as e:
-            print(f"Ep {num} fail: {e}")
+            print(f"Ep {num} ffmpeg fail: {e}")
             continue
 
         subs, seen = [], set()
-        raw_subs = w_data.get("subtitleList") or w_data.get("subtitles") or ep.get("subtitleList") or []
-        for s in raw_subs:
-            sl = (s.get("language") or s.get("lang") or s.get("subLang") or "").lower().split("-")[0]
-            su = s.get("url") or s.get("subtitleUrl") or s.get("vtt") or s.get("subtitle")
+        for s in (w_data.get("subtitles") or w_data.get("subtitleList") or []):
+            sl = (s.get("lang") or s.get("language") or "").lower().split("_")[0].split("-")[0]
+            su = s.get("url") or s.get("subtitleUrl") or s.get("vtt")
             if su and sl in LANGS and sl not in seen:
                 try:
                     vf = f"ep_{num}_{sl}.vtt"
@@ -155,8 +156,8 @@ def run(play_id, lang="en"):
                     seen.add(sl)
                 except Exception: pass
 
-        saved.append({"episode": num, "title": ep_title, "videoUrl": v_url, "subtitles": subs})
-        time.sleep(0.3)
+        saved.append({"episode": num, "title": f"Episode {num}", "videoUrl": v_url, "subtitles": subs})
+        time.sleep(0.4)
 
     if not saved: raise Exception("0 episodes downloaded.")
     info_obj = {"id": sid, "folder": folder, "provider": "netshort", "title": title, "description": desc, "cover": cover, "language": lang, "genres": genres, "totalEpisodes": len(saved), "episodes": saved}
